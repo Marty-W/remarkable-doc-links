@@ -39,179 +39,300 @@ AFFECT [[3197972396468700595]]
 END AFFECT
 
 AFFECT [[11806562588218124596]]
-TRAVERSE ?#[[18399528329672988301]]
+TRAVERSE ?#[[6504254477]]
 LOCATE AFTER ALL
 INSERT {
-property var docLinksMovePreviousAnchor: null
-property string docLinksMovePreviousSignature: ""
-property int docLinksMoveQuietTicks: 0
+property var docLinksMovePreview: null
+property var docLinksMoveGesture: null
 
-function docLinksSelectionAnchorFromBounds() {
-	var selectionItems = null;
+function docLinksNormalizeSelectionItems(rawItems) {
+	if (rawItems === null || rawItems === undefined) return null;
+	var list = typeof rawItems === "object" && rawItems.length !== undefined
+		? Array.prototype.slice.call(rawItems) : [rawItems];
+	return list.length ? list.map(function (item) {
+		return item && (typeof item.id === "string" || typeof item.id === "number") ? item.id : item;
+	}) : null;
+}
+
+function docLinksSameSelection(before, after) {
+	if (before.length !== after.length) return false;
+	var counts = new Map();
+	before.forEach(function (item) { counts.set(item, (counts.get(item) || 0) + 1); });
+	return after.every(function (item) {
+		var n = counts.get(item);
+		if (!n) return false;
+		counts.set(item, n - 1);
+		return true;
+	});
+}
+
+function docLinksAnchorFromBounds(selectionBounds) {
+	if (!~&6504254477&~.linkValidBounds(selectionBounds, true)) return null;
+	var pageBounds = ~&6504254477&~.linkPageBounds;
+
+	if (pageBounds) {
+		return {
+			x: (Number(selectionBounds.x) - Number(pageBounds.x)) / Number(pageBounds.width),
+			y: (Number(selectionBounds.y) - Number(pageBounds.y)) / Number(pageBounds.height),
+			w: Number(selectionBounds.width) / Number(pageBounds.width),
+			h: Number(selectionBounds.height) / Number(pageBounds.height),
+			space: "page"
+		};
+	}
+	if (~&6504254477&~.width > 0 && ~&6504254477&~.height > 0) {
+		return {
+			x: Math.max(0, Math.min(1, Number(selectionBounds.x) / ~&6504254477&~.width)),
+			y: Math.max(0, Math.min(1, Number(selectionBounds.y) / ~&6504254477&~.height)),
+			w: Math.max(0.02, Math.min(1, Number(selectionBounds.width) / ~&6504254477&~.width)),
+			h: Math.max(0.02, Math.min(1, Number(selectionBounds.height) / ~&6504254477&~.height)),
+			space: "view"
+		};
+	}
+	return null;
+}
+
+function docLinksReadSelection() {
+	var rawItems = null;
 	var selectionBounds = null;
 	try {
-		selectionItems = ~&8399340108982949229&~.~&5308518110917893541&~(~&8399340108982949229&~.~&15752433948179392809&~, ~&6504254477&~.~&15777890623490054006&~);
+		rawItems = ~&8399340108982949229&~.~&5308518110917893541&~(~&8399340108982949229&~.~&15752433948179392809&~, ~&6504254477&~.~&15777890623490054006&~);
+	} catch (error) {
+		return null;
+	}
+	var items = docLinksNormalizeSelectionItems(rawItems);
+	if (!items) {
+		return null;
+	}
+	try {
 		if (~&8399340108982949229&~["getItemBoundingRect"]) {
-			selectionBounds = ~&8399340108982949229&~["getItemBoundingRect"](selectionItems);
+			selectionBounds = ~&8399340108982949229&~["getItemBoundingRect"](rawItems);
 		}
 	} catch (error) {
 		return null;
 	}
-	return selectionAnchorFromBounds(selectionBounds);
-}
-
-function selectionAnchorFromBounds(selectionBounds) {
-	var pageBounds = null;
-	var sceneController = ~&6504254477&~.controller || null;
-	if (sceneController && sceneController.paperNoteBounds
-			&& isFinite(sceneController.paperNoteBounds.width)
-			&& isFinite(sceneController.paperNoteBounds.height)
-			&& sceneController.paperNoteBounds.width > 0
-			&& sceneController.paperNoteBounds.height > 0) {
-		pageBounds = sceneController.paperNoteBounds;
-	} else if (sceneController && sceneController.boundingRect
-			&& isFinite(sceneController.boundingRect.width)
-			&& isFinite(sceneController.boundingRect.height)
-			&& sceneController.boundingRect.width > 0
-			&& sceneController.boundingRect.height > 0) {
-		pageBounds = sceneController.boundingRect;
-	}
-
-	var sourceAnchor = null;
-	if (selectionBounds && pageBounds) {
-		sourceAnchor = {
-			x: (Number(selectionBounds.x) - Number(pageBounds.x)) / Number(pageBounds.width),
-			y: (Number(selectionBounds.y) - Number(pageBounds.y)) / Number(pageBounds.height),
-			w: Number(selectionBounds.width) / Number(pageBounds.width),
-			h: Number(selectionBounds.height) / Number(pageBounds.height),
-			space: "page"
-		};
-	} else if (selectionBounds && ~&6504254477&~.width > 0 && ~&6504254477&~.height > 0) {
-		sourceAnchor = {
-			x: Math.max(0, Math.min(1, Number(selectionBounds.x) / ~&6504254477&~.width)),
-			y: Math.max(0, Math.min(1, Number(selectionBounds.y) / ~&6504254477&~.height)),
-			w: Math.max(0.02, Math.min(1, Number(selectionBounds.width) / ~&6504254477&~.width)),
-			h: Math.max(0.02, Math.min(1, Number(selectionBounds.height) / ~&6504254477&~.height)),
-			space: "view"
-		};
-	}
-	return sourceAnchor;
-}
-
-function docLinksAnchorSignature(anchor) {
-	if (!anchor) return "";
-	return [anchor.space, anchor.x.toFixed(5), anchor.y.toFixed(5), anchor.w.toFixed(5), anchor.h.toFixed(5)].join("|");
-}
-
-function docLinksMoveTrackSelection() {
-	var anchor = docLinksSelectionAnchorFromBounds();
+	var anchor = docLinksAnchorFromBounds(selectionBounds);
 	if (!anchor) {
-		docLinksMoveQuietTicks++;
-		if (docLinksMoveQuietTicks > 2) {
-			docLinksMovePreviousAnchor = null;
-			docLinksMovePreviousSignature = "";
+		return null;
+	}
+	return { items: items, anchor: anchor };
+}
+
+function docLinksCurrentDocId() {
+	var doc = ~&15793094956877902211&~ ? ~&15793094956877902211&~.document : null;
+	return doc && doc.id ? String(doc.id) : "";
+}
+
+function docLinksCurrentPageId() {
+	var docCtrl = ~&15793094956877902211&~;
+	if (!docCtrl) return "";
+	if (docCtrl.currentPageId) return String(docCtrl.currentPageId);
+	if (docCtrl.document && docCtrl.document.idForPage) {
+		return String(docCtrl.document.idForPage(docCtrl.currentPage) || "");
+	}
+	return "";
+}
+
+function docLinksSelectionSourceAnchor() {
+	docLinksCancelMoveGesture();
+	var selection = docLinksReadSelection();
+	return selection ? selection.anchor : null;
+}
+
+function docLinksCancelMoveGesture() {
+	docLinksMovePreview = null;
+	docLinksMoveGesture = null;
+}
+
+function docLinksBeginMoveGesture() {
+	if (docLinksMoveGesture && docLinksMoveGesture.phase === "completing") {
+		docLinksFinalizeMoveGesture(docLinksMoveGesture);
+	} else {
+		docLinksCancelMoveGesture();
+	}
+	var docId = docLinksCurrentDocId();
+	var pageId = docLinksCurrentPageId();
+	if (!docId || !pageId) {
+		return;
+	}
+	var selection = docLinksReadSelection();
+	if (!selection) {
+		return;
+	}
+	var key = ~&15793094956877902211&~.linkMovedSelectionKey(selection.anchor);
+	if (!key) return;
+	docLinksMoveGesture = {
+		key: key,
+		phase: "active",
+		docId: docId,
+		pageId: pageId,
+		items: selection.items,
+		anchor: selection.anchor
+	};
+}
+
+function docLinksPreviewMove(gesture) {
+	if (gesture !== docLinksMoveGesture || !gesture || gesture.phase !== "active") return;
+	var selection = docLinksReadSelection();
+	if (!selection || !docLinksSameSelection(gesture.items, selection.items)
+			|| selection.anchor.space !== gesture.anchor.space) {
+		docLinksCancelMoveGesture();
+		return;
+	}
+	docLinksMovePreview = { key: gesture.key, anchor: ~&15793094956877902211&~.linkNormalizeAnchor(selection.anchor) };
+}
+
+function docLinksScheduleMoveGestureCompletion() {
+	var gesture = docLinksMoveGesture;
+	if (!gesture || gesture.phase !== "active") {
+		return;
+	}
+	gesture.phase = "completing";
+	Qt.callLater(function () {
+		docLinksFinalizeMoveGesture(gesture);
+	});
+}
+
+function docLinksFinalizeMoveGesture(gesture) {
+	if (docLinksMoveGesture !== gesture || gesture.phase !== "completing") {
+		return;
+	}
+	docLinksCancelMoveGesture();
+	var docId = docLinksCurrentDocId();
+	var pageId = docLinksCurrentPageId();
+	if (!docId || !pageId || docId !== gesture.docId || pageId !== gesture.pageId) {
+		return;
+	}
+	var finalSelection = docLinksReadSelection();
+	if (!finalSelection || !docLinksSameSelection(gesture.items, finalSelection.items)
+			|| ~&15793094956877902211&~.linkMovedSelectionKey(gesture.anchor) !== gesture.key) {
+		return;
+	}
+	~&15793094956877902211&~.linkUpdateMovedSelectionAnchor(gesture.anchor, finalSelection.anchor);
+}
+
+Connections {
+	target: ~&15793094956877902211&~
+	ignoreUnknownSignals: true
+	function onDocumentChanged() { ~&6504254477&~.docLinksCancelMoveGesture(); }
+	function onCurrentPageIdChanged() { ~&6504254477&~.docLinksCancelMoveGesture(); }
+	function onCurrentPageChanged() { ~&6504254477&~.docLinksCancelMoveGesture(); }
+}
+
+Connections {
+	target: ~&254540341572282132&~
+	ignoreUnknownSignals: true
+	function onCrossDocTocSelectionChanged() {
+		if (~&254540341572282132&~.crossDocTocSelection) {
+			~&6504254477&~.docLinksCancelMoveGesture();
 		}
-		return;
-	}
-
-	docLinksMoveQuietTicks = 0;
-	var signature = docLinksAnchorSignature(anchor);
-	if (!docLinksMovePreviousAnchor || !docLinksMovePreviousSignature) {
-		docLinksMovePreviousAnchor = anchor;
-		docLinksMovePreviousSignature = signature;
-		return;
-	}
-	if (signature === docLinksMovePreviousSignature) {
-		return;
-	}
-
-	var updated = false;
-	try {
-		updated = ~&15793094956877902211&~.linkUpdateMovedSelectionAnchor(docLinksMovePreviousAnchor, anchor);
-	} catch (error) {
-		console.log("doc-links move-anchor error", String(error));
-	}
-	docLinksMovePreviousAnchor = anchor;
-	docLinksMovePreviousSignature = signature;
-	if (updated) {
-		console.log("doc-links move-anchor tracked", signature);
 	}
 }
 
-Timer {
-	interval: 350
-	repeat: true
-	running: true
-	onTriggered: docLinksMoveTrackSelection()
+Connections {
+	target: ~&6504254477&~
+	ignoreUnknownSignals: true
+	function onVisibleChanged() {
+		if (!~&6504254477&~.visible) {
+			~&6504254477&~.docLinksCancelMoveGesture();
+		}
+	}
 }
 
-function selectionSourceAnchor() {
-	var selectionItems = ~&8399340108982949229&~.~&5308518110917893541&~(~&8399340108982949229&~.~&15752433948179392809&~, ~&6504254477&~.~&15777890623490054006&~);
-	var selectionBounds = null;
-	if (~&8399340108982949229&~["getItemBoundingRect"]) {
-		selectionBounds = ~&8399340108982949229&~["getItemBoundingRect"](selectionItems);
+Connections {
+	target: Qt.application
+	ignoreUnknownSignals: true
+	function onStateChanged() {
+		if (Qt.application.state !== Qt.ApplicationActive) {
+			~&6504254477&~.docLinksCancelMoveGesture();
+		}
 	}
-
-	var pageBounds = null;
-	var sceneController = ~&6504254477&~.controller || null;
-	if (sceneController && sceneController.paperNoteBounds
-			&& isFinite(sceneController.paperNoteBounds.width)
-			&& isFinite(sceneController.paperNoteBounds.height)
-			&& sceneController.paperNoteBounds.width > 0
-			&& sceneController.paperNoteBounds.height > 0) {
-		pageBounds = sceneController.paperNoteBounds;
-	} else if (sceneController && sceneController.boundingRect
-			&& isFinite(sceneController.boundingRect.width)
-			&& isFinite(sceneController.boundingRect.height)
-			&& sceneController.boundingRect.width > 0
-			&& sceneController.boundingRect.height > 0) {
-		pageBounds = sceneController.boundingRect;
-	}
-
-	var sourceAnchor = null;
-	if (selectionBounds && pageBounds) {
-		sourceAnchor = {
-			x: (Number(selectionBounds.x) - Number(pageBounds.x)) / Number(pageBounds.width),
-			y: (Number(selectionBounds.y) - Number(pageBounds.y)) / Number(pageBounds.height),
-			w: Number(selectionBounds.width) / Number(pageBounds.width),
-			h: Number(selectionBounds.height) / Number(pageBounds.height),
-			space: "page"
-		};
-	} else if (selectionBounds && ~&6504254477&~.width > 0 && ~&6504254477&~.height > 0) {
-		sourceAnchor = {
-			x: Math.max(0, Math.min(1, Number(selectionBounds.x) / ~&6504254477&~.width)),
-			y: Math.max(0, Math.min(1, Number(selectionBounds.y) / ~&6504254477&~.height)),
-			w: Math.max(0.02, Math.min(1, Number(selectionBounds.width) / ~&6504254477&~.width)),
-			h: Math.max(0.02, Math.min(1, Number(selectionBounds.height) / ~&6504254477&~.height)),
-			space: "view"
-		};
-	}
-
-	console.log("doc-links selection",
-		"items=" + (selectionItems && selectionItems.length !== undefined ? selectionItems.length : "na"),
-		"bounds=" + (selectionBounds ? [selectionBounds.x, selectionBounds.y, selectionBounds.width, selectionBounds.height].join(",") : "null"),
-		"pageBounds=" + (pageBounds ? [pageBounds.x, pageBounds.y, pageBounds.width, pageBounds.height].join(",") : "null"),
-		"view=" + [~&6504254477&~.width, ~&6504254477&~.height].join(","),
-		"anchorSpace=" + (sourceAnchor ? sourceAnchor.space : "null"),
-		"anchor=" + (sourceAnchor ? [sourceAnchor.x, sourceAnchor.y, sourceAnchor.w, sourceAnchor.h].join(",") : "null"));
-
-	if (sourceAnchor) {
-		docLinksMovePreviousAnchor = sourceAnchor;
-		docLinksMovePreviousSignature = docLinksAnchorSignature(sourceAnchor);
-	}
-	return sourceAnchor;
 }
 
+Item {
+	id: docLinksSelectionMoveObserver
+	anchors.fill: parent
+	z: 999
+
+	enabled: ~&15793094956877902211&~.currentPageLinkMarkers.length > 0 && !~&254540341572282132&~.crossDocTocSelection
+	property int touches: 0
+	property int penContacts: 0
+	property bool touchOwner: false
+
+	function contactChanged(touch, pressed) {
+		var delta = pressed ? 1 : -1;
+		if (touch) touches += delta;
+		else penContacts += delta;
+		var count = touch ? touches : penContacts;
+		if (pressed) {
+			if (count !== 1 || (touch && penContacts > 0)) return;
+			touchOwner = touch;
+			~&6504254477&~.linkViewportGesture(true);
+			~&6504254477&~.docLinksBeginMoveGesture();
+		} else if (touch === touchOwner && count === 0) {
+			~&6504254477&~.linkViewportGesture(false);
+			~&6504254477&~.docLinksScheduleMoveGestureCompletion();
+		}
+	}
+
+	function refreshContact(touch) {
+		Qt.callLater(~&6504254477&~.invalidateLinkMarkerViewport);
+		if (touch === touchOwner && docLinksMoveGesture)
+			Qt.callLater(~&6504254477&~.docLinksPreviewMove, docLinksMoveGesture);
+	}
+
+	function cancelContact(touch) {
+		if (touch === touchOwner) ~&6504254477&~.docLinksCancelMoveGesture();
+	}
+
+	component InkContact: PointHandler {
+		property bool touch: true
+		target: null
+		acceptedDevices: touch ? PointerDevice.TouchScreen | PointerDevice.TouchPad
+			: PointerDevice.Stylus | PointerDevice.Airbrush | PointerDevice.Mouse
+		grabPermissions: PointerHandler.ApprovesTakeOverByAnything
+		onActiveChanged: parent.contactChanged(touch, active)
+		onPointChanged: { if (active) parent.refreshContact(touch); }
+		onGrabChanged: function (transition, point) {
+			var released = typeof EventPoint !== "undefined" ? EventPoint.Released : 8;
+			if (transition === PointerDevice.CancelGrabPassive
+					|| transition === PointerDevice.OverrideGrabPassive
+					|| (transition === PointerDevice.UngrabPassive && point && point.state !== released))
+				parent.cancelContact(touch);
+		}
+		onCanceled: parent.cancelContact(touch)
+	}
+	InkContact {}
+	InkContact {}
+	InkContact { touch: false }
+
+	TapHandler {
+		id: pen
+		parent: ~&6504254477&~
+		target: null
+		enabled: docLinksSelectionMoveObserver.enabled
+		acceptedDevices: PointerDevice.Stylus | PointerDevice.Airbrush
+		gesturePolicy: TapHandler.DragThreshold
+		dragThreshold: Math.ceil(parent.width + parent.height + 1)
+		onPressedChanged: docLinksSelectionMoveObserver.contactChanged(false, pressed)
+		onPointChanged: { if (pressed) docLinksSelectionMoveObserver.refreshContact(false); }
+		onCanceled: docLinksSelectionMoveObserver.cancelContact(false)
+	}
+}
+}
+END TRAVERSE
+TRAVERSE ?#[[18399528329672988301]]
+LOCATE AFTER ALL
+INSERT {
 onLinkToDocument: {
 	~&6504254477&~.~&7282468819357443632&~(function () {
-		~&15793094956877902211&~.tocStartCrossDocSelection(selectionSourceAnchor());
+		~&15793094956877902211&~.tocStartCrossDocSelection(~&6504254477&~.docLinksSelectionSourceAnchor());
 		~&6504254477&~.~&12148339614529610933&~();
 	});
 }
 
 onCreateLinkedNote: {
 	~&6504254477&~.~&7282468819357443632&~(function () {
-		~&15793094956877902211&~.tocCreateLinkedNotebook(selectionSourceAnchor());
+		~&15793094956877902211&~.tocCreateLinkedNotebook(~&6504254477&~.docLinksSelectionSourceAnchor());
 		~&6504254477&~.~&12148339614529610933&~();
 	});
 }

@@ -987,25 +987,12 @@ AFFECT [[1224665461898798997]]
                 return linkEnqueueEdit(docId, { op: "update", key: String(linkKey), patch: cleanPatch });
             }
 
-            function linkUpdateMovedSelectionAnchor(previousAnchor, nextAnchor) {
-                if (!document) {
-                    return false;
-                }
-
+            function linkMovedSelectionKey(previousAnchor) {
                 var oldAnchor = linkNormalizeAnchor(previousAnchor);
-                var newAnchor = linkNormalizeAnchor(nextAnchor);
-                if (!oldAnchor || !newAnchor || oldAnchor.space !== newAnchor.space) {
-                    return false;
-                }
-
-                var movedDistance = linkAnchorDistance(oldAnchor, newAnchor);
-                if (movedDistance < 0.012) {
-                    return false;
-                }
-
+                if (!oldAnchor || !document) return "";
                 var pageId = currentPageId || (document ? document.idForPage(currentPage) : "");
                 if (!pageId) {
-                    return false;
+                    return "";
                 }
 
                 var bestKey = "";
@@ -1035,14 +1022,18 @@ AFFECT [[1224665461898798997]]
                 });
 
                 if (!bestKey || bestScore > 0.04 || (secondScore < 999 && secondScore - bestScore < 0.01)) {
-                    console.log("doc-links move-anchor skipped",
-                        "reason=no-unique-match",
-                        "best=" + bestScore,
-                        "second=" + secondScore,
-                        "moved=" + movedDistance);
-                    return false;
+                    return "";
                 }
 
+                return bestKey;
+            }
+
+            function linkUpdateMovedSelectionAnchor(previousAnchor, nextAnchor) {
+                var bestKey = linkMovedSelectionKey(previousAnchor);
+                var oldAnchor = linkNormalizeAnchor(previousAnchor);
+                var newAnchor = linkNormalizeAnchor(nextAnchor);
+                if (!bestKey || !newAnchor || oldAnchor.space !== newAnchor.space
+                        || linkAnchorDistance(oldAnchor, newAnchor) < 0.0001) return false;
                 return linkUpdateEntry(bestKey, {
                     anchorX: newAnchor.x,
                     anchorY: newAnchor.y,
@@ -1155,7 +1146,6 @@ AFFECT [[1224665461898798997]]
             onCurrentPageIdChanged: {
                 linkRefreshCurrentPageMarkers();
             }
-            onCurrentPageLinkMarkersChanged: console.log("doc-links markers changed", "count=" + currentPageLinkMarkers.length)
 
             function tocLoadEntries() {
                 _nativeTocLoaded = ~&214625660372&~;
@@ -3262,6 +3252,7 @@ INSERT {
     }
 
     property int linkMarkerViewportRevision: 0
+    readonly property var _linkMarkerDocumentHost: linkFindDocumentHost()
     readonly property bool hasViewportTrackedLinkMarkers: {
         var markers = ~&15793094956877902211&~.currentPageLinkMarkers || [];
         for (var index = 0; index < markers.length; index++) {
@@ -3272,36 +3263,114 @@ INSERT {
         return false;
     }
 
-    function invalidateLinkMarkerViewport() {
-        linkMarkerViewportRevision = (linkMarkerViewportRevision + 1) % 1000000;
+    function linkFindDocumentHost() {
+        var item = ~&6504254477&~;
+        while (item) {
+            if (item.documentLoaded !== undefined || item.notePage !== undefined) {
+                return item;
+            }
+            item = item.parent;
+        }
+        return null;
     }
 
-    Timer {
-        id: linkMarkerViewportPollTimer
-        interval: 50
-        repeat: true
-        running: hasViewportTrackedLinkMarkers && !~&254540341572282132&~.crossDocTocSelection
-        onTriggered: invalidateLinkMarkerViewport()
+    function linkValidBounds(rect, allowLine) {
+        return !!rect && isFinite(rect.x) && isFinite(rect.y)
+            && isFinite(rect.width) && isFinite(rect.height)
+            && (allowLine ? (rect.width >= 0 && rect.height >= 0 && (rect.width > 0 || rect.height > 0))
+                          : (rect.width > 0 && rect.height > 0));
+    }
+
+    readonly property var linkPageBounds: {
+        var scene = ~&6504254477&~.controller;
+        var host = _linkMarkerDocumentHost;
+        if (!scene || (host && (host.documentLoaded === false
+                || (host.notePage !== undefined && !host.notePage)))) return null;
+        if (linkValidBounds(scene.paperNoteBounds)) return scene.paperNoteBounds;
+        return host && linkValidBounds(scene.boundingRect) ? scene.boundingRect : null;
+    }
+
+    function invalidateLinkMarkerViewport() {
+        linkMarkerViewportRevision = (linkMarkerViewportRevision + 1) % 1000000;
     }
 
     Connections {
         target: ~&6504254477&~
         ignoreUnknownSignals: true
-        function onWidthChanged() { invalidateLinkMarkerViewport(); }
-        function onHeightChanged() { invalidateLinkMarkerViewport(); }
-        function onContentXChanged() { invalidateLinkMarkerViewport(); }
-        function onContentYChanged() { invalidateLinkMarkerViewport(); }
-        function onVisibleAreaChanged() { invalidateLinkMarkerViewport(); }
-        function onViewportRectChanged() { invalidateLinkMarkerViewport(); }
+        function onWidthChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onHeightChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onScaleChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onContentXChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onContentYChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onVisibleAreaChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onViewportRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onZoomChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onTransformChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onControllerChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
     }
 
     Connections {
         target: ~&6504254477&~ && ~&6504254477&~.controller ? ~&6504254477&~.controller : null
         ignoreUnknownSignals: true
-        function onPaperNoteBoundsChanged() { invalidateLinkMarkerViewport(); }
-        function onBoundingRectChanged() { invalidateLinkMarkerViewport(); }
-        function onViewportRectChanged() { invalidateLinkMarkerViewport(); }
-        function onSceneRectChanged() { invalidateLinkMarkerViewport(); }
+        function onPaperNoteBoundsChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onBoundingRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onViewportRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onSceneRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onScaleChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onZoomChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onTransformChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onDocumentLoadedChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onNotePageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    Connections {
+        target: ~&6504254477&~._linkMarkerDocumentHost
+        ignoreUnknownSignals: true
+        function onDocumentLoadedChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onNotePageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    Connections {
+        target: ~&15793094956877902211&~
+        ignoreUnknownSignals: true
+        function onCurrentPageLinkMarkersChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onCurrentPageIdChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onCurrentPageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onDocumentChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    function linkViewportGesture(down) {
+        viewportSettle.stop();
+        if (down || !hasViewportTrackedLinkMarkers) return;
+        Qt.callLater(~&6504254477&~.invalidateLinkMarkerViewport);
+        if (viewportSettle.sample()) viewportSettle.start();
+    }
+
+    Timer {
+        id: viewportSettle
+        interval: 80
+        repeat: false
+        property point origin
+        property point unit
+        function sample() {
+            var view = ~&6504254477&~;
+            if (!view.visible || !view.hasViewportTrackedLinkMarkers || !view.linkPageBounds
+                    || !view.sceneToView || ~&254540341572282132&~.crossDocTocSelection) return false;
+            var a = view.sceneToView(Qt.point(0, 0));
+            var b = view.sceneToView(Qt.point(1, 1));
+            if (!a || !b || !isFinite(a.x) || !isFinite(a.y) || !isFinite(b.x) || !isFinite(b.y)) return false;
+            origin = a;
+            unit = b;
+            return true;
+        }
+        onTriggered: {
+            var a = Qt.point(origin.x, origin.y);
+            var b = Qt.point(unit.x, unit.y);
+            if (sample() && (origin.x !== a.x || origin.y !== a.y || unit.x !== b.x || unit.y !== b.y)) {
+                ~&6504254477&~.invalidateLinkMarkerViewport();
+                restart();
+            }
+        }
     }
 
     Item {
@@ -3387,70 +3456,12 @@ INSERT {
             property string anchorSpace: marker && marker.anchorSpace === "page" ? "page" : "view"
             readonly property bool baseMarkerVisible: !!marker && !!marker.targetDocId && !!marker.targetPageKey && !~&254540341572282132&~.crossDocTocSelection
 
-            function isFiniteRect(rect) {
-                return !!rect
-                    && isFinite(rect.x)
-                    && isFinite(rect.y)
-                    && isFinite(rect.width)
-                    && isFinite(rect.height)
-                    && rect.width > 0
-                    && rect.height > 0;
-            }
-
-            function markerDocumentHostReadyState() {
-                var item = parent;
-                while (item) {
-                    var loaded = undefined;
-                    var notePage = undefined;
-                    try {
-                        loaded = item["documentLoaded"];
-                    } catch (error) {
-                    }
-                    try {
-                        notePage = item["notePage"];
-                    } catch (error) {
-                    }
-                    if (loaded !== undefined || notePage !== undefined) {
-                        return {
-                            known: true,
-                            ready: (loaded === undefined || !!loaded) && (notePage === undefined || !!notePage)
-                        };
-                    }
-                    item = item.parent;
-                }
-                return {
-                    known: false,
-                    ready: false
-                };
-            }
-
-            function markerPageBounds() {
-                if (anchorSpace !== "page" || !parent || !parent.controller || !parent.sceneToView) {
-                    return null;
-                }
-
-                var hostReadyState = markerDocumentHostReadyState();
-                if (hostReadyState.known && !hostReadyState.ready) {
-                    return null;
-                }
-
-                if (isFiniteRect(parent.controller.paperNoteBounds)) {
-                    return parent.controller.paperNoteBounds;
-                }
-
-                if (hostReadyState.known && hostReadyState.ready && isFiniteRect(parent.controller.boundingRect)) {
-                    return parent.controller.boundingRect;
-                }
-
-                return null;
-            }
-
             readonly property bool markerPageTransformReady: {
                 var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
                 if (anchorSpace !== "page") {
                     return true;
                 }
-                return !!markerPageBounds();
+                return !!parent && !!parent.sceneToView && !!parent.linkPageBounds;
             }
             readonly property bool markerAnchorInViewport: {
                 var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
@@ -3470,14 +3481,13 @@ INSERT {
             readonly property real markerGapX: Math.round(width * 0.35)
             readonly property real markerLiftY: height * 0.25
             visible: baseMarkerVisible && (anchorSpace !== "page" || (markerPageTransformReady && markerAnchorInViewport))
-            Component.onCompleted: console.log("doc-links marker delegate", "targetDocId=" + (marker ? marker.targetDocId : ""), "targetPageKey=" + (marker ? marker.targetPageKey : ""), "space=" + anchorSpace)
-            onVisibleChanged: console.log("doc-links marker visible", "visible=" + visible, "x=" + x, "y=" + y, "parent=" + (!!parent ? [parent.width, parent.height].join(",") : "none"), "space=" + anchorSpace)
-            onXChanged: { if (visible) console.log("doc-links marker x", x) }
-            onYChanged: { if (visible) console.log("doc-links marker y", y) }
 
             function markerViewPoint(anchorVerticalFactor) {
-                var normalizedX = (marker && isFinite(marker.anchorX) ? marker.anchorX : 0) + (marker && isFinite(marker.anchorW) ? marker.anchorW : 0);
-                var normalizedY = (marker && isFinite(marker.anchorY) ? marker.anchorY : 0) + ((marker && isFinite(marker.anchorH) ? marker.anchorH : 0) * anchorVerticalFactor);
+                var preview = parent && parent.docLinksMovePreview;
+                var anchor = preview && marker && preview.key === marker.key ? preview.anchor : null;
+                var normalizedX = anchor ? anchor.x + anchor.w : marker.anchorX + marker.anchorW;
+                var normalizedY = anchor ? anchor.y + anchor.h * anchorVerticalFactor
+                    : marker.anchorY + marker.anchorH * anchorVerticalFactor;
                 var fallbackPoint = Qt.point(
                     normalizedX * (parent ? parent.width : 0),
                     normalizedY * (parent ? parent.height : 0)
@@ -3487,7 +3497,7 @@ INSERT {
                     return fallbackPoint;
                 }
 
-                var bounds = markerPageBounds();
+                var bounds = parent.linkPageBounds;
                 if (!bounds) {
                     return null;
                 }
