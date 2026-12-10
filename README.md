@@ -15,6 +15,18 @@ Experimental internal links for reMarkable notebooks via XOVI/QMD.
   - **Link to another document**
   - **Show Table of Contents**
 
+## Saved links and recovery
+
+Each source notebook keeps its markers in its own `links.rm`. Before replacing that file,
+doc-links saves its last verified contents in
+`/home/root/.local/share/remarkable-doc-links/links-journal.conf`. Keep that journal
+with notebook backups: after an interrupted write it may hold the only good copy.
+Reopen the notebook to retry recovery. If doc-links cannot read the saved links
+or restore the file, it shows an error rather than saving over it.
+
+Run `tests/doc-links-test.sh` from the repository root for the offline storage checks.
+It needs a C++ compiler, Qt 6 development tools, Qt Quick, and the FolderListModel QML module.
+
 ## Current scope
 
 This release is aimed at the **selection-tool / handwritten lasso** flow first.

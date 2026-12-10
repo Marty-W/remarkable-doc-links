@@ -37,12 +37,18 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
 END AFFECT
 
 AFFECT [[1658694193319203921]]
+    IMPORT QtCore 6.5
     TRAVERSE [[6502786168]]
         LOCATE AFTER ALL INSERT {
             readonly property ~&7083178290016&~ tocFilePath: "file:///home/root/.local/share/remarkable/xochitl/%1/toc.rm"
             readonly property ~&7083178290016&~ tocRmHeader: "reMarkable .lines file, version=6          "
-            readonly property string linkFilePath: "file:///home/root/.local/share/remarkable/xochitl/%1/links.rm"
-            readonly property string linkRmHeader: "reMarkable .lines file, version=6          "
+            property string linkFilePath: "file:///home/root/.local/share/remarkable/xochitl/%1/links.rm"
+            property string linkRmHeader: "reMarkable .lines file, version=6          "
+            property string linkJournalPath: "file:///home/root/.local/share/remarkable-doc-links/links-journal.conf"
+            property Settings linkJournalSettings: Settings {
+                location: "file:///home/root/.local/share/remarkable-doc-links/links-journal.conf"
+                category: "docLinksJournal"
+            }
 
             function tocReadEntries(~&8399386052748489877&~, ~&7712874493159382&~) {
                 ~&214622607920&~ req =  new  XMLHttpRequest();
@@ -77,50 +83,362 @@ AFFECT [[1658694193319203921]]
                 req.~&6504279475&~(tocRmHeader + "[cleared:" + ~&8399386052748489877&~ + ~&"180966&~);
             }
 
-            function linkReadEntries(docId, callback) {
+            function linkIsValidDocId(docId) {
+                return typeof docId === "string" && !!docId && docId !== "." && docId !== ".."
+                    && /^[A-Za-z0-9._-]+$/.test(docId);
+            }
+
+            function linkNormalizeRawEntry(value) {
+                if (!value || typeof value !== "object" || Array.isArray(value)
+                        || typeof value.sourcePageId !== "string" || !value.sourcePageId) {
+                    return null;
+                }
+                var anchorX = Number(value.anchorX !== undefined ? value.anchorX : 0);
+                var anchorY = Number(value.anchorY !== undefined ? value.anchorY : 0);
+                var anchorW = Number(value.anchorW !== undefined ? value.anchorW : 0.05);
+                var anchorH = Number(value.anchorH !== undefined ? value.anchorH : 0.05);
+                var sourcePage = Number(value.sourcePage !== undefined ? value.sourcePage : -1);
+                if (!isFinite(anchorX) || !isFinite(anchorY) || !isFinite(anchorW) || !isFinite(anchorH) || !isFinite(sourcePage)) {
+                    return null;
+                }
+                return {
+                    sourcePageId: value.sourcePageId,
+                    sourcePage: sourcePage,
+                    xrefKey: value.xrefKey ? String(value.xrefKey) : "",
+                    targetDocId: value.targetDocId ? String(value.targetDocId) : "",
+                    targetPageKey: value.targetPageKey ? String(value.targetPageKey) : "",
+                    targetDocName: value.targetDocName ? String(value.targetDocName) : "",
+                    anchorX: anchorX,
+                    anchorY: anchorY,
+                    anchorW: anchorW,
+                    anchorH: anchorH,
+                    anchorSpace: value.anchorSpace === "page" ? "page" : "view",
+                    createdAt: value.createdAt ? String(value.createdAt) : ""
+                };
+            }
+
+            function linkValidateEntriesMap(rawData) {
+                if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) {
+                    return { ok: false, error: "invalid-entries-map" };
+                }
+                var normalized = ({});
+                var keys = Object.keys(rawData);
+                for (var i = 0; i < keys.length; ++i) {
+                    var key = keys[i];
+                    var entry = key.indexOf("link:") === 0 ? linkNormalizeRawEntry(rawData[key]) : null;
+                    if (!entry) return { ok: false, error: "invalid-entry" };
+                    normalized[key] = entry;
+                }
+                return { ok: true, entries: normalized };
+            }
+
+            function linkParseRawPayload(docId, rawText) {
+                if (typeof rawText !== "string" || rawText.indexOf(linkRmHeader) !== 0) {
+                    return { ok: false, error: "corrupt-header" };
+                }
+                var body = rawText.slice(linkRmHeader.length);
+                if (body === "[cleared:" + docId + "]") {
+                    return { ok: true, state: "cleared", entries: ({}), raw: rawText };
+                }
+                if (body.indexOf("{") !== 0) return { ok: false, error: "corrupt-body" };
+                var parsed;
+                try {
+                    parsed = JSON.parse(body);
+                } catch (error) {
+                    return { ok: false, error: "corrupt-json" };
+                }
+                var validated = linkValidateEntriesMap(parsed);
+                return validated.ok
+                    ? { ok: true, state: "loaded", entries: validated.entries, raw: rawText }
+                    : { ok: false, error: validated.error };
+            }
+
+            function linkXhr(method, url, body, callback) {
                 var req = new XMLHttpRequest();
-                var resolvedPath = linkFilePath.replace("%1", docId);
-                console.log("doc-links read start", "docId=" + docId, "path=" + resolvedPath);
-                req.open("GET", resolvedPath);
+                var settled = false;
+                function finish(failed) {
+                    if (settled) return;
+                    settled = true;
+                    var text = "";
+                    var headers = "";
+                    try {
+                        text = req.responseText || "";
+                        headers = req.getAllResponseHeaders() || "";
+                    } catch (error) {}
+                    callback({ failed: !!failed, text: text, headers: headers });
+                }
                 req.onreadystatechange = function () {
-                    if (req.readyState === XMLHttpRequest.DONE) {
-                        try {
-                            var rawText = req.responseText || "";
-                            var jsonStart = rawText.indexOf("{");
-                            console.log("doc-links read done",
-                                "docId=" + docId,
-                                "status=" + req.status,
-                                "len=" + rawText.length,
-                                "jsonStart=" + jsonStart);
-                            if (jsonStart >= 0) {
-                                callback(JSON.parse(rawText.slice(jsonStart)));
-                            } else {
-                                callback(null);
-                            }
-                        } catch (error) {
-                            console.log("doc-links read parse-error", "docId=" + docId, String(error));
-                            callback(null);
-                        }
+                    if (req.readyState === XMLHttpRequest.DONE) finish(false);
+                };
+                req.onerror = function () { finish(true); };
+                try {
+                    req.open(method, url);
+                    body !== null && body !== undefined ? req.send(body) : req.send();
+                } catch (error) {
+                    finish(true);
+                }
+            }
+
+            function linkExtractJournalValue(iniText, docId) {
+                if (!iniText) return null;
+                var lines = iniText.split(/\r?\n/);
+                var inSection = false;
+                var prefix = docId + "=";
+                for (var i = 0; i < lines.length; ++i) {
+                    var line = lines[i];
+                    if (line.charAt(0) === "[") {
+                        inSection = (line === "[docLinksJournal]");
+                    } else if (inSection && line.indexOf(prefix) === 0) {
+                        return line.slice(prefix.length);
                     }
-                };
-                req.onerror = function () {
-                    console.log("doc-links read error", "docId=" + docId, "status=" + req.status);
-                    callback(null);
-                };
-                req.send();
+                }
+                return null;
             }
 
-            function linkWriteEntries(docId, linkData) {
-                var req = new XMLHttpRequest();
-                req.open("PUT", linkFilePath.replace("%1", docId));
-                req.send(linkRmHeader + JSON.stringify(linkData));
+            function linkJournalRead(docId, callback) {
+                linkXhr("GET", linkJournalPath, null, function (res) {
+                    if (!res.text && !res.headers) {
+                        linkProbeFilePresence(linkJournalPath, function (presence) {
+                            callback(presence === "absent" ? null : { error: "unreadable-journal" });
+                        });
+                        return;
+                    }
+                    var encoded = linkExtractJournalValue(res.text, docId);
+                    if (!encoded) {
+                        callback(null);
+                        return;
+                    }
+                    try {
+                        var record = JSON.parse(decodeURIComponent(encoded));
+                        callback(record && record.state === "pending" && typeof record.prev === "string"
+                            ? record : { error: "invalid-journal" });
+                    } catch (error) {
+                        callback({ error: "invalid-journal" });
+                    }
+                });
             }
 
-            function linkClearEntries(docId) {
-                var req = new XMLHttpRequest();
-                req.open("PUT", linkFilePath.replace("%1", docId));
-                req.send(linkRmHeader + "[cleared:" + docId + "]");
+            function linkJournalCommit(docId, record, callback) {
+                var encoded = record ? encodeURIComponent(JSON.stringify(record)) : "";
+                if (String(linkJournalSettings.location) !== linkJournalPath) {
+                    linkJournalSettings.location = linkJournalPath;
+                }
+                var previousCached = linkJournalSettings.value(docId, "");
+                try {
+                    linkJournalSettings.setValue(docId, encoded);
+                    linkJournalSettings.sync();
+                } catch (error) {
+                    callback(false);
+                    return;
+                }
+                linkXhr("GET", linkJournalPath, null, function (res) {
+                    var diskVal = linkExtractJournalValue(res.text, docId);
+                    var verified = record ? (diskVal === encoded) : !diskVal;
+                    if (!verified) {
+                        try { linkJournalSettings.setValue(docId, previousCached); } catch (e) {}
+                    }
+                    callback(verified);
+                });
             }
+
+            function linkProbeDirForEntry(dirPath, targetName, callback) {
+                var model = null;
+                var timer = null;
+                try {
+                    model = Qt.createQmlObject(
+                        'import Qt.labs.folderlistmodel; FolderListModel { showDirs: true; showDotAndDotDot: true; showHidden: true; folder: '
+                        + JSON.stringify("file://" + dirPath) + ' }',
+                        linkJournalSettings
+                    );
+                    timer = Qt.createQmlObject(
+                        'import QtQml; Timer { interval: 60; repeat: false; running: false }',
+                        linkJournalSettings
+                    );
+                } catch (error) {
+                    if (model) model.destroy();
+                    if (timer) timer.destroy();
+                    callback("unavailable");
+                    return;
+                }
+                var settled = false;
+                var waits = 0;
+                function finish(result) {
+                    if (settled) return;
+                    settled = true;
+                    timer.stop();
+                    model.destroy();
+                    timer.destroy();
+                    callback(result);
+                }
+                function inspect() {
+                    var sawSelf = false;
+                    var sawTarget = false;
+                    var selfPath = dirPath + "/.";
+                    for (var i = 0; i < model.count; ++i) {
+                        var name = model.get(i, "fileName");
+                        if (name === "." && model.get(i, "filePath") === selfPath) sawSelf = true;
+                        if (name === targetName) sawTarget = true;
+                    }
+                    finish(!sawSelf ? "error" : (sawTarget ? "exists" : "absent"));
+                }
+                model.statusChanged.connect(function () { if (model.status === 1) inspect(); });
+                timer.triggered.connect(function () {
+                    if (model.status === 1) inspect();
+                    else if (model.status === 0) finish("no-dir");
+                    else if (waits++ < 8) timer.start();
+                    else finish("error");
+                });
+                model.status === 1 ? inspect() : timer.start();
+            }
+
+            function linkProbeFilePresence(url, callback) {
+                var localPath = url.indexOf("file://") === 0 ? url.slice(7) : url;
+                var slash = localPath.lastIndexOf("/");
+                if (slash <= 0) {
+                    callback("error");
+                    return;
+                }
+                var docDir = localPath.slice(0, slash);
+                var fileName = localPath.slice(slash + 1);
+                var parentSlash = docDir.lastIndexOf("/");
+                var parentDir = parentSlash > 0 ? docDir.slice(0, parentSlash) : "/";
+                var docDirName = docDir.slice(parentSlash + 1);
+
+                linkProbeDirForEntry(docDir, fileName, function (docRes) {
+                    if (docRes === "exists" || docRes === "absent") {
+                        callback(docRes);
+                    } else if (docRes === "unavailable") {
+                        callback("error");
+                    } else {
+                        linkProbeDirForEntry(parentDir, docDirName, function (parentRes) {
+                            callback(parentRes === "absent" ? "absent" : "error");
+                        });
+                    }
+                });
+            }
+
+            function linkRecoverFromJournal(docId, resolvedPath, journal, fallbackError, callback) {
+                if (!journal || journal.state !== "pending") {
+                    callback({ ok: false, error: fallbackError });
+                    return;
+                }
+                var prevRaw = typeof journal.prev === "string" ? journal.prev : "";
+                var clearedRaw = linkRmHeader + "[cleared:" + docId + "]";
+                var healRaw = prevRaw !== "" ? prevRaw : clearedRaw;
+                var parsedPrev = prevRaw !== ""
+                    ? linkParseRawPayload(docId, prevRaw)
+                    : { ok: true, state: "cleared", entries: ({}), raw: clearedRaw };
+                if (!parsedPrev.ok) {
+                    callback({ ok: false, error: fallbackError });
+                    return;
+                }
+                linkXhr("PUT", resolvedPath, healRaw, function () {
+                    linkXhr("GET", resolvedPath, null, function (verifyRes) {
+                        if (verifyRes.text === healRaw) {
+                            linkJournalCommit(docId, null, function () {
+                                callback({ ok: true, state: parsedPrev.state, entries: parsedPrev.entries, raw: healRaw, recovered: true });
+                            });
+                        } else {
+                            callback({ ok: false, error: "recovery-write-failed", entries: parsedPrev.entries });
+                        }
+                    });
+                });
+            }
+
+            function linkReadEntries(docId, callback) {
+                if (typeof callback !== "function") return;
+                if (!linkIsValidDocId(docId)) {
+                    callback({ ok: false, error: "invalid-doc-id" });
+                    return;
+                }
+                var resolvedPath = linkFilePath.replace("%1", docId);
+                linkXhr("GET", resolvedPath, null, function (res) {
+                    linkJournalRead(docId, function (journal) {
+                        if (res.text.length > 0 || res.headers.length > 0) {
+                            var parsed = linkParseRawPayload(docId, res.text);
+                            if (parsed.ok) {
+                                if (journal && journal.state === "pending") {
+                                    linkJournalCommit(docId, null, function () { callback(parsed); });
+                                } else {
+                                    callback(parsed);
+                                }
+                                return;
+                            }
+                            linkRecoverFromJournal(docId, resolvedPath, journal, parsed.error, callback);
+                            return;
+                        }
+                        if (journal && journal.error) {
+                            callback({ ok: false, error: journal.error });
+                            return;
+                        }
+                        linkProbeFilePresence(resolvedPath, function (presence) {
+                            if (presence !== "absent") {
+                                callback({ ok: false, error: presence === "exists" ? "unreadable-file" : "unreadable-dir" });
+                                return;
+                            }
+                            if (journal && journal.state === "pending" && typeof journal.prev === "string" && journal.prev !== "") {
+                                linkRecoverFromJournal(docId, resolvedPath, journal, "missing-after-pending", callback);
+                                return;
+                            }
+                            var emptyResult = { ok: true, state: "absent", entries: ({}), raw: "" };
+                            if (journal && journal.state === "pending") {
+                                linkJournalCommit(docId, null, function () { callback(emptyResult); });
+                            } else {
+                                callback(emptyResult);
+                            }
+                        });
+                    });
+                });
+            }
+
+            function linkWriteEntries(docId, linkData, prevRaw, callback) {
+                if (!linkIsValidDocId(docId)) {
+                    callback({ ok: false, error: "invalid-doc-id" });
+                    return;
+                }
+                var validated = linkValidateEntriesMap(linkData);
+                if (!validated.ok) {
+                    callback({ ok: false, error: validated.error });
+                    return;
+                }
+                if (typeof prevRaw !== "string" || (prevRaw !== "" && !linkParseRawPayload(docId, prevRaw).ok)) {
+                    callback({ ok: false, error: "invalid-prev-snapshot" });
+                    return;
+                }
+                var nextRaw = Object.keys(validated.entries).length === 0
+                    ? (linkRmHeader + "[cleared:" + docId + "]")
+                    : (linkRmHeader + JSON.stringify(validated.entries));
+                var resolvedPath = linkFilePath.replace("%1", docId);
+                linkJournalCommit(docId, { state: "pending", prev: prevRaw }, function (journalOk) {
+                    if (!journalOk) {
+                        callback({ ok: false, error: "journal-write-failed" });
+                        return;
+                    }
+                    linkXhr("PUT", resolvedPath, nextRaw, function () {
+                        linkXhr("GET", resolvedPath, null, function (verifyRes) {
+                            if (verifyRes.text === nextRaw) {
+                                linkJournalCommit(docId, null, function () { callback({ ok: true, raw: nextRaw }); });
+                                return;
+                            }
+                            if (verifyRes.text === prevRaw && (prevRaw !== "" || verifyRes.headers.length === 0)) {
+                                linkJournalCommit(docId, null, function () { callback({ ok: false, error: "write-failed" }); });
+                                return;
+                            }
+                            var restoreRaw = prevRaw !== "" ? prevRaw : (linkRmHeader + "[cleared:" + docId + "]");
+                            linkXhr("PUT", resolvedPath, restoreRaw, function () {
+                                linkXhr("GET", resolvedPath, null, function (restoreVerify) {
+                                    if (restoreVerify.text === restoreRaw) {
+                                        linkJournalCommit(docId, null, function () { callback({ ok: false, error: "write-failed-restored" }); });
+                                    } else {
+                                        callback({ ok: false, error: "write-failed" });
+                                    }
+                                });
+                            });
+                        });
+                    });
+                });
+            }
+
         }
     END TRAVERSE
 END AFFECT
@@ -158,9 +476,11 @@ AFFECT [[1224665461898798997]]
             property ~&6503679477&~ _nativeTocLoaded: ~&214625660372&~
             property var linkEntries: ({})
             property bool linkLoading: false
-            property string _linkLoadingDocId: ""
-            property bool _linkApplyingLoad: false
-            property int _linkMutationSerial: 0
+            property string _linkActiveDocId: ""
+            property var _linkStates: ({})
+            property int _linkSeq: 0
+            property string linkStorageError: ""
+            property string linkStorageErrorDocId: ""
             property var currentPageLinkMarkers: []
             property bool _creatingLinkedNotebook: false
             property var _pendingLinkedNotebookCreate: null
@@ -252,6 +572,7 @@ AFFECT [[1224665461898798997]]
                 }
 
                 var pendingEntry = {
+                    sourceDocId: state.sourceDocId || currentDocId,
                     targetDocId: targetDocId,
                     targetPageKey: targetPageKey,
                     targetDocName: finalTitle,
@@ -386,94 +707,191 @@ AFFECT [[1224665461898798997]]
                 navigator.explorer.open(recentDocumentId);
             }
 
-            function linkLoadEntries() {
-                if (!document) {
-                    console.log("doc-links load skipped", "reason=no-document");
-                    _linkLoadingDocId = "";
+            function linkCloneEntriesMap(sourceMap) {
+                var out = ({});
+                if (!sourceMap || typeof sourceMap !== "object") return out;
+                var keys = Object.keys(sourceMap);
+                for (var i = 0; i < keys.length; ++i) {
+                    var copy = ~&7082020628281&~.linkNormalizeRawEntry(sourceMap[keys[i]]);
+                    if (copy) out[keys[i]] = copy;
+                }
+                return out;
+            }
+
+            function linkGetState(docId) {
+                var key = String(docId || "");
+                if (!_linkStates[key]) {
+                    _linkStates[key] = {
+                        docId: key, status: "idle", loadToken: 0, writeToken: 0, writing: false,
+                        baseEntries: ({}), baseRaw: "", pendingEdits: [], lastError: ""
+                    };
+                }
+                return _linkStates[key];
+            }
+
+            function linkApplyEdits(baseEntries, edits) {
+                var out = linkCloneEntriesMap(baseEntries);
+                for (var i = 0; i < edits.length; ++i) {
+                    var edit = edits[i];
+                    if (edit.op === "add") {
+                        var added = ~&7082020628281&~.linkNormalizeRawEntry(edit.entry);
+                        if (added) out[edit.key] = added;
+                    } else if (edit.op === "update" && out[edit.key]) {
+                        var patchKeys = Object.keys(edit.patch);
+                        for (var p = 0; p < patchKeys.length; ++p) {
+                            out[edit.key][patchKeys[p]] = edit.patch[patchKeys[p]];
+                        }
+                    } else if (edit.op === "remove") {
+                        delete out[edit.key];
+                    } else if (edit.op === "removeXref") {
+                        var keys = Object.keys(out);
+                        for (var k = 0; k < keys.length; ++k) {
+                            if (out[keys[k]] && out[keys[k]].xrefKey === edit.xrefKey) delete out[keys[k]];
+                        }
+                    }
+                }
+                return out;
+            }
+
+            function linkSyncActiveView() {
+                if (!_linkActiveDocId) {
                     linkLoading = false;
                     linkEntries = ({});
                     currentPageLinkMarkers = [];
                     return;
                 }
+                var state = linkGetState(_linkActiveDocId);
+                linkLoading = (state.status === "loading");
+                linkEntries = linkApplyEdits(state.baseEntries, state.pendingEdits);
+                linkRefreshCurrentPageMarkers();
+            }
 
-                if (_linkLoadingDocId === document.id && linkLoading) {
-                    console.log("doc-links load skipped", "reason=already-loading", "docId=" + document.id);
+            function linkReportStorageError(docId, phase, detail) {
+                var detailText = String(detail || "unknown error");
+                var message = phase === "read"
+                    ? ("Could not load saved links (" + detailText + "). Existing links were left untouched.")
+                    : (phase === "save-blocked"
+                        ? ("Could not save links while saved links are unreadable (" + detailText + ").")
+                        : ("Could not save link changes (" + detailText + "). Unsaved changes were discarded. Reopen the notebook to retry."));
+                if (docId) linkGetState(docId).lastError = message;
+                linkStorageError = message;
+                linkStorageErrorDocId = String(docId || "");
+                console.log("doc-links storage-error", "docId=" + (docId || ""), "phase=" + (phase || ""), "detail=" + detailText);
+                try {
+                    ~&16765420033347753489&~({ ~&233736549263054&~: message });
+                } catch (error) {
+                    console.log("doc-links storage-error notify-failed", String(error));
+                }
+            }
+
+            function linkClearStorageError(docId) {
+                if (!docId || linkStorageErrorDocId === String(docId)) {
+                    linkStorageError = "";
+                    linkStorageErrorDocId = "";
+                }
+            }
+
+            function linkStartLoadForDoc(docId) {
+                var state = linkGetState(docId);
+                if (state.writing || state.status === "loading") {
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
                     return;
                 }
-
-                console.log("doc-links load start", "docId=" + document.id);
-                _linkLoadingDocId = document.id;
-                linkLoading = true;
-                linkEntries = ({});
-                currentPageLinkMarkers = [];
-
-                var loadingId = document.id;
-                var loadingMutationSerial = _linkMutationSerial;
-                ~&7082020628281&~.linkReadEntries(document.id, function (rawData) {
-                    if (!document || document.id !== loadingId) {
-                        console.log("doc-links load stale-callback", "loadingId=" + loadingId, "currentDocId=" + (document ? document.id : ""));
-                        return;
-                    }
-
-                    var entries = ({});
-                    if (rawData) {
-                        Object.keys(rawData).forEach(function (key) {
-                            var value = rawData[key] || {};
-                            if (key.indexOf("link:") !== 0 || !value.sourcePageId) {
-                                return;
-                            }
-
-                            entries[key] = {
-                                sourcePageId: value.sourcePageId,
-                                sourcePage: value.sourcePage !== undefined ? value.sourcePage : -1,
-                                xrefKey: value.xrefKey || "",
-                                targetDocId: value.targetDocId || "",
-                                targetPageKey: value.targetPageKey || "",
-                                targetDocName: value.targetDocName || "",
-                                anchorX: Number(value.anchorX !== undefined ? value.anchorX : 0),
-                                anchorY: Number(value.anchorY !== undefined ? value.anchorY : 0),
-                                anchorW: Number(value.anchorW !== undefined ? value.anchorW : 0.05),
-                                anchorH: Number(value.anchorH !== undefined ? value.anchorH : 0.05),
-                                anchorSpace: value.anchorSpace === "page" ? "page" : "view",
-                                createdAt: value.createdAt || ""
-                            };
-                        });
-                    }
-
-                    console.log("doc-links load callback", "docId=" + loadingId, "count=" + Object.keys(entries).length);
-                    linkLoading = false;
-
-                    if (_linkMutationSerial !== loadingMutationSerial) {
-                        console.log("doc-links load ignored-local-mutation",
-                            "docId=" + loadingId,
-                            "loadMutationSerial=" + loadingMutationSerial,
-                            "currentMutationSerial=" + _linkMutationSerial,
-                            "currentEntryCount=" + Object.keys(linkEntries).length);
-                        linkSaveEntries();
-                        linkRefreshCurrentPageMarkers();
-                        return;
-                    }
-
-                    _linkApplyingLoad = true;
-                    linkEntries = entries;
-                    _linkApplyingLoad = false;
-                    linkRevalidateEntries();
-                    linkRefreshCurrentPageMarkers();
+                var token = ++_linkSeq;
+                state.status = "loading";
+                state.loadToken = token;
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+                ~&7082020628281&~.linkReadEntries(docId, function (result) {
+                    linkHandleReadResult(docId, token, result);
                 });
             }
 
-            function linkSaveEntries() {
-                if (!document || linkLoading) {
-                    console.log("doc-links save skipped", "hasDocument=" + !!document, "linkLoading=" + !!linkLoading);
+            function linkLoadEntries() {
+                var docId = document ? String(document.id || "") : "";
+                _linkActiveDocId = docId;
+                if (!docId) {
+                    linkSyncActiveView();
                     return;
                 }
+                linkStartLoadForDoc(docId);
+            }
 
-                console.log("doc-links save", "docId=" + document.id, "count=" + Object.keys(linkEntries).length);
-                if (Object.keys(linkEntries).length === 0) {
-                    ~&7082020628281&~.linkClearEntries(document.id);
-                } else {
-                    ~&7082020628281&~.linkWriteEntries(document.id, linkEntries);
+            function linkHandleReadResult(docId, token, result) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || state.status !== "loading" || state.loadToken !== token) return;
+                var snapshot = null;
+                if (result && result.ok && typeof result.raw === "string") {
+                    snapshot = result.state === "absent" && result.raw === ""
+                        ? { ok: true, state: "absent", entries: ({}) }
+                        : ~&7082020628281&~.linkParseRawPayload(docId, result.raw);
                 }
+                if (!snapshot || !snapshot.ok || snapshot.state !== result.state) {
+                    state.status = "error";
+                    if (result && result.error === "recovery-write-failed" && result.entries) state.baseEntries = linkCloneEntriesMap(result.entries);
+                    state.pendingEdits = [];
+                    linkReportStorageError(docId, "read", result && result.error ? result.error : "invalid-read-result");
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
+                    return;
+                }
+                state.baseEntries = snapshot.entries;
+                state.baseRaw = result.raw;
+                state.status = "ready";
+                state.lastError = "";
+                linkClearStorageError(docId);
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+                if (state.pendingEdits.length > 0) linkPersistDoc(docId);
+            }
+
+            function linkPersistDoc(docId) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || state.status !== "ready" || state.writing || state.pendingEdits.length === 0) return;
+                var batchCount = state.pendingEdits.length;
+                var nextEntries = linkApplyEdits(state.baseEntries, state.pendingEdits);
+                if (JSON.stringify(nextEntries) === JSON.stringify(state.baseEntries)) {
+                    state.pendingEdits = [];
+                    return;
+                }
+                var token = ++_linkSeq;
+                state.writing = true;
+                state.writeToken = token;
+                ~&7082020628281&~.linkWriteEntries(docId, nextEntries, state.baseRaw, function (result) {
+                    linkHandleWriteResult(docId, token, batchCount, nextEntries, result);
+                });
+            }
+
+            function linkHandleWriteResult(docId, token, batchCount, writtenEntries, result) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || !state.writing || state.writeToken !== token) return;
+                state.writing = false;
+                if (result && result.ok && typeof result.raw === "string" && result.raw.length > 0) {
+                    state.baseEntries = linkCloneEntriesMap(writtenEntries);
+                    state.baseRaw = result.raw;
+                    state.pendingEdits = state.pendingEdits.slice(batchCount);
+                    state.lastError = "";
+                    linkClearStorageError(docId);
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
+                    if (state.pendingEdits.length > 0) linkPersistDoc(docId);
+                    return;
+                }
+                state.pendingEdits = [];
+                state.status = "error";
+                linkReportStorageError(docId, "write", result && result.error ? result.error : "write-failed");
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+            }
+
+            function linkEnqueueEdit(docId, edit) {
+                var targetDocId = String(docId || _linkActiveDocId || (document ? (document.id || "") : ""));
+                if (!targetDocId) return false;
+                var state = linkGetState(targetDocId);
+                if (state.status === "error") {
+                    linkReportStorageError(targetDocId, "save-blocked", state.lastError || "unreadable-links");
+                    return false;
+                }
+                state.pendingEdits.push(edit);
+                if (state.status === "idle") linkStartLoadForDoc(targetDocId);
+                else if (state.status === "ready") linkPersistDoc(targetDocId);
+                if (_linkActiveDocId === targetDocId) linkSyncActiveView();
+                return true;
             }
 
             function linkNormalizeAnchor(anchor) {
@@ -533,8 +951,44 @@ AFFECT [[1224665461898798997]]
                     + Math.abs(ah - bh) * 0.5;
             }
 
+            function linkUpdateEntry(linkKey, patch, docId) {
+                if (!linkKey || !patch || typeof patch !== "object") {
+                    return false;
+                }
+                var cleanPatch = ({});
+                var stringFields = ["sourcePageId", "xrefKey", "targetDocId", "targetPageKey", "targetDocName"];
+                for (var i = 0; i < stringFields.length; ++i) {
+                    var sf = stringFields[i];
+                    if (patch[sf] !== undefined) {
+                        var strVal = String(patch[sf] || "");
+                        if (sf === "sourcePageId" && !strVal) {
+                            return false;
+                        }
+                        cleanPatch[sf] = strVal;
+                    }
+                }
+                var numFields = ["sourcePage", "anchorX", "anchorY", "anchorW", "anchorH"];
+                for (var j = 0; j < numFields.length; ++j) {
+                    var nf = numFields[j];
+                    if (patch[nf] !== undefined) {
+                        var numVal = Number(patch[nf]);
+                        if (!isFinite(numVal)) {
+                            return false;
+                        }
+                        cleanPatch[nf] = numVal;
+                    }
+                }
+                if (patch.anchorSpace !== undefined) {
+                    cleanPatch.anchorSpace = patch.anchorSpace === "page" ? "page" : "view";
+                }
+                if (Object.keys(cleanPatch).length === 0) {
+                    return false;
+                }
+                return linkEnqueueEdit(docId, { op: "update", key: String(linkKey), patch: cleanPatch });
+            }
+
             function linkUpdateMovedSelectionAnchor(previousAnchor, nextAnchor) {
-                if (!document || linkLoading) {
+                if (!document) {
                     return false;
                 }
 
@@ -589,20 +1043,13 @@ AFFECT [[1224665461898798997]]
                     return false;
                 }
 
-                _linkMutationSerial++;
-                linkEntries[bestKey].anchorX = newAnchor.x;
-                linkEntries[bestKey].anchorY = newAnchor.y;
-                linkEntries[bestKey].anchorW = newAnchor.w;
-                linkEntries[bestKey].anchorH = newAnchor.h;
-                linkEntries[bestKey].anchorSpace = newAnchor.space || "view";
-                console.log("doc-links move-anchor updated",
-                    "key=" + bestKey,
-                    "pageId=" + pageId,
-                    "old=" + [oldAnchor.x, oldAnchor.y, oldAnchor.w, oldAnchor.h].join(","),
-                    "new=" + [newAnchor.x, newAnchor.y, newAnchor.w, newAnchor.h].join(","),
-                    "score=" + bestScore);
-                linkEntriesChanged();
-                return true;
+                return linkUpdateEntry(bestKey, {
+                    anchorX: newAnchor.x,
+                    anchorY: newAnchor.y,
+                    anchorW: newAnchor.w,
+                    anchorH: newAnchor.h,
+                    anchorSpace: newAnchor.space || "view"
+                }, document.id);
             }
 
             function linkAddEntryFromPending(pendingEntry, xrefKey) {
@@ -612,18 +1059,22 @@ AFFECT [[1224665461898798997]]
                         "hasAnchor=" + !!(pendingEntry && pendingEntry.sourceAnchor),
                         "pageId=" + (pendingEntry && pendingEntry.sourcePageId ? pendingEntry.sourcePageId : ""),
                         "xref=" + (xrefKey || ""));
-                    return;
+                    return "";
                 }
 
                 var anchor = linkNormalizeAnchor(pendingEntry.sourceAnchor);
                 if (!anchor) {
                     console.log("doc-links addEntry bad-anchor", JSON.stringify(pendingEntry.sourceAnchor));
-                    return;
+                    return "";
+                }
+
+                var sourceDocId = String(pendingEntry.sourceDocId || "");
+                if (!sourceDocId) {
+                    return "";
                 }
 
                 var linkKey = "link:" + Math.random().toString(36).slice(2, 10);
-                _linkMutationSerial++;
-                linkEntries[linkKey] = {
+                var entry = {
                     sourcePageId: pendingEntry.sourcePageId,
                     sourcePage: pendingEntry.sourcePage !== undefined ? pendingEntry.sourcePage : currentPage,
                     xrefKey: xrefKey || "",
@@ -637,60 +1088,33 @@ AFFECT [[1224665461898798997]]
                     anchorSpace: anchor.space || "view",
                     createdAt: new Date().toISOString()
                 };
-                console.log("doc-links addEntry ok",
-                    "key=" + linkKey,
-                    "pageId=" + pendingEntry.sourcePageId,
-                    "anchor=" + [anchor.x, anchor.y, anchor.w, anchor.h].join(","),
-                    "xref=" + (xrefKey || ""));
-                linkEntriesChanged();
+                if (!linkEnqueueEdit(sourceDocId, { op: "add", key: linkKey, entry: entry })) {
+                    return "";
+                }
                 return linkKey;
             }
 
-            function linkRemoveEntriesForXref(xrefKey) {
-                if (!xrefKey)
-                    return;
-
-                var removed = false;
-                Object.keys(linkEntries).forEach(function (key) {
-                    var entry = linkEntries[key] || {};
-                    if (entry.xrefKey === xrefKey) {
-                        delete linkEntries[key];
-                        removed = true;
-                    }
-                });
-
-                if (removed) {
-                    _linkMutationSerial++;
-                    linkEntriesChanged();
+            function linkRemoveEntry(linkKey, docId) {
+                if (!linkKey) {
+                    return false;
                 }
+                return linkEnqueueEdit(docId, { op: "remove", key: String(linkKey) });
+            }
+
+            function linkRemoveEntriesForXref(xrefKey, docId) {
+                if (!xrefKey) {
+                    return false;
+                }
+                return linkEnqueueEdit(docId, { op: "removeXref", xrefKey: String(xrefKey) });
             }
 
             function linkRevalidateEntries() {
-                if (!document) {
-                    currentPageLinkMarkers = [];
-                    return;
-                }
-
-                var removed = false;
-                Object.keys(linkEntries).forEach(function (key) {
-                    var entry = linkEntries[key] || {};
-                    if (!entry.sourcePageId || document.pageForId(entry.sourcePageId) < 0) {
-                        delete linkEntries[key];
-                        removed = true;
-                    }
-                });
-
-                if (removed) {
-                    linkEntriesChanged();
-                } else {
-                    linkRefreshCurrentPageMarkers();
-                }
+                linkRefreshCurrentPageMarkers();
             }
 
             function linkRefreshCurrentPageMarkers() {
                 var pageId = currentPageId || (document ? document.idForPage(currentPage) : "");
                 if (!pageId) {
-                    console.log("doc-links markers refresh", "pageId=", "count=0", "reason=no-page-id");
                     currentPageLinkMarkers = [];
                     return;
                 }
@@ -714,7 +1138,6 @@ AFFECT [[1224665461898798997]]
                         anchorSpace: (entry.anchorSpace || "view").toString()
                     });
                 });
-                console.log("doc-links markers refresh", "pageId=" + pageId, "count=" + markers.length, "entryCount=" + Object.keys(linkEntries).length);
                 currentPageLinkMarkers = markers;
             }
 
@@ -726,9 +1149,6 @@ AFFECT [[1224665461898798997]]
             }
 
             onLinkEntriesChanged: {
-                if (!_linkApplyingLoad) {
-                    linkSaveEntries();
-                }
                 linkRefreshCurrentPageMarkers();
             }
 
@@ -1340,6 +1760,9 @@ AFFECT [[1224665461898798997]]
 
                 ~&5972376&~ (~&254540341572282132&~.pendingNewCrossDocEntry && !_newCrossDocXrefKey) {
                     ~&214622607920&~ ~&233740417207246&~ = ~&254540341572282132&~.pendingNewCrossDocEntry;
+                    if (~&233740417207246&~.sourceDocId && ~&7712934851008712&~ && String(~&233740417207246&~.sourceDocId) !== String(~&7712934851008712&~.~&5972374&~ || "")) {
+                        ~&7083121450889&~;
+                    }
                     ~&214622607920&~ ~&197090674&~ = tocAddCrossDocEntry(
                         ~&233740417207246&~.targetDocName,
                         ~&233740417207246&~.targetDocId,
@@ -1480,6 +1903,7 @@ AFFECT [[1224665461898798997]]
                 ~&5972376&~ (!sourceEntry) ~&7083121450889&~;
 
                 ~&254540341572282132&~.pendingNewCrossDocEntry = {
+                    sourceDocId: sourceDocId,
                     targetDocId: targetDocId,
                     targetPageKey: targetPageKey,
                     targetDocName: targetDocName,
@@ -1712,6 +2136,8 @@ AFFECT [[1224665461898798997]]
                             }
                         });
                     }
+                } else {
+                    linkLoadEntries();
                 }
             }
         }
@@ -2911,6 +3337,44 @@ INSERT {
         MouseArea {
             anchors.fill: parent
             onClicked: navigateBackFromLinkedDoc()
+        }
+    }
+
+    readonly property string linkStorageErrorText: ~&15793094956877902211&~.linkStorageError || ""
+
+    Item {
+        id: linkStorageErrorChip
+        visible: !!linkStorageErrorText && !~&254540341572282132&~.crossDocTocSelection
+        z: 1002
+        x: Math.max(18, Math.round(((parent ? parent.width : width) - width) / 2))
+        y: linkBackChip.visible ? 76 : 24
+        width: Math.min(parent ? parent.width * 0.85 : 640, linkStorageErrorLabel.implicitWidth + 52)
+        height: 44
+
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: "black"
+            opacity: 0.88
+            border.color: "white"
+            border.width: 2
+        }
+
+        Text {
+            id: linkStorageErrorLabel
+            anchors.centerIn: parent
+            width: parent.width - 28
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: linkStorageErrorText
+            color: "white"
+            font.pixelSize: 20
+            font.bold: true
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: ~&15793094956877902211&~.linkClearStorageError()
         }
     }
 
