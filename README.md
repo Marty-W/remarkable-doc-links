@@ -24,8 +24,8 @@ with notebook backups: after an interrupted write it may hold the only good copy
 Reopen the notebook to retry recovery. If doc-links cannot read the saved links
 or restore the file, it shows an error rather than saving over it.
 
-Run `tests/doc-links-test.sh` from the repository root for the offline storage checks.
-It needs a C++ compiler, Qt 6 development tools, Qt Quick, and the FolderListModel QML module.
+Run `tests/doc-links-test.sh` from the repository root for offline storage and marker checks.
+It needs a C++ compiler, Qt 6 development tools (including the Qt GUI private headers for input simulation), Qt Quick, and the FolderListModel QML module.
 
 ## Current scope
 
