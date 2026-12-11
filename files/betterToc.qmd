@@ -444,24 +444,17 @@ AFFECT [[1658694193319203921]]
 END AFFECT
 
 AFFECT [[1224665461898798997]]
-    IMPORT net.asivery.XoviMessageBroker 2.0
     IMPORT [[6504469795.6504031891.233725061010028]] [[180922.180921]]
     IMPORT [[6504469795.6504031891.8399831271885303833]] [[180922.180921]]
     IMPORT [[6504469795.6504031891.7712892662059645]] [[180922.180921]]
     TRAVERSE [[8397993708429497603]]
         LOCATE BEFORE ALL
         INSERT {
-            XoviMessageBroker {
-                id: linkedNoteBroker
-                listeningFor: []
-            }
-
             readonly property ~&197102514&~ ~&15793094956877902211&~: ~&6504254477&~
 
             property ~&197102514&~ tocEntries: ({})
             property ~&6503679477&~ tocLoading: ~&214625660372&~
             property ~&197102514&~ _nativeTocModel: []
-            property int linkViewGeneration: 0
             property var activeLinkBackStack: []
             readonly property var activeLinkBackTarget: activeLinkBackStack.length > 0
                 ? activeLinkBackStack[activeLinkBackStack.length - 1]
@@ -471,214 +464,11 @@ AFFECT [[1224665461898798997]]
             property ~&7083178290016&~ _tocLoadingDocId: ""
             property ~&6503679477&~ _tocModelRebuilding: ~&214625660372&~
             property ~&6503679477&~ _nativeTocLoaded: ~&214625660372&~
-            property var linkEntries: ({})
-            property bool linkLoading: false
-            property string _linkActiveDocId: ""
-            property var _linkStates: ({})
-            property int _linkSeq: 0
-            property string linkStorageError: ""
-            property string linkStorageErrorDocId: ""
-            property var currentPageLinkMarkers: []
-            property bool _creatingLinkedNotebook: false
-            property var _pendingLinkedNotebookCreate: null
             readonly property string lastDocPreviousDocId: Values.martinLastDocSettings.previousDocId || ""
             readonly property bool lastDocAvailable: !!lastDocPreviousDocId && lastDocPreviousDocId !== (document ? (document.id || "") : "")
 
-            Timer {
-                id: linkedNoteCreatePollTimer
-                interval: 150
-                repeat: true
-                running: false
-                onTriggered: linkedNotePollPendingCreate()
-            }
-
             function tocRefreshSidebarModel() {
                 tocBuildModel();
-            }
-
-            function linkedNoteMetadataPath(docId) {
-                return "file:///home/root/.local/share/remarkable/xochitl/" + docId + ".metadata";
-            }
-
-            function linkedNoteContentPath(docId) {
-                return "file:///home/root/.local/share/remarkable/xochitl/" + docId + ".content";
-            }
-
-            function linkedNoteReadJsonObject(path) {
-                var req = new XMLHttpRequest();
-                try {
-                    req.open("GET", path, false);
-                    req.send();
-                } catch (error) {
-                    console.log("doc-links linkedNoteReadJsonObject error", "path=" + path, String(error));
-                    return null;
-                }
-
-                var rawText = req.responseText || "";
-                var jsonStart = rawText.indexOf("{");
-                if (jsonStart < 0) {
-                    return null;
-                }
-
-                try {
-                    return JSON.parse(rawText.slice(jsonStart));
-                } catch (error) {
-                    console.log("doc-links linkedNoteReadJsonObject parse-error", "path=" + path, String(error));
-                    return null;
-                }
-            }
-
-            function linkedNoteReadParentId(docId) {
-                var metadata = linkedNoteReadJsonObject(linkedNoteMetadataPath(docId));
-                return metadata && metadata.parent ? String(metadata.parent) : "";
-            }
-
-            function linkedNoteReadFirstPageId(docId) {
-                var content = linkedNoteReadJsonObject(linkedNoteContentPath(docId));
-                var pages = content && content.cPages && content.cPages.pages ? content.cPages.pages : [];
-                if (!pages || pages.length === 0 || !pages[0] || !pages[0].id) {
-                    return "";
-                }
-                return String(pages[0].id);
-            }
-
-            function linkedNoteLooksLikeUuid(value) {
-                return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(value || "").trim());
-            }
-
-            function linkedNoteCreateTempTitle(baseTitle) {
-                var suffix = Date.now().toString(36) + "-" + Math.floor(Math.random() * 1679616).toString(36);
-                return (baseTitle || "Linked note") + " · doclinks-" + suffix;
-            }
-
-            function linkedNoteFinishPendingCreate() {
-                _pendingLinkedNotebookCreate = null;
-                linkedNoteCreatePollTimer.stop();
-                _creatingLinkedNotebook = false;
-            }
-
-            function linkedNoteFinalizeCreatedNotebook(state, targetDocId, targetPageKey) {
-                var finalTitle = state.finalTitle || "Linked note";
-                var currentDocId = document ? (document.id || "") : "";
-                if (state.sourceDocId && currentDocId && state.sourceDocId !== currentDocId) {
-                    console.log("doc-links createLinkedNotebook source-not-restored",
-                        "sourceDocId=" + state.sourceDocId,
-                        "currentDocId=" + currentDocId);
-                    linkedNoteFinishPendingCreate();
-                    return;
-                }
-
-                var pendingEntry = {
-                    sourceDocId: state.sourceDocId || currentDocId,
-                    targetDocId: targetDocId,
-                    targetPageKey: targetPageKey,
-                    targetDocName: finalTitle,
-                    sourcePage: state.sourcePage,
-                    sourcePageId: state.sourcePageId,
-                    sourceAnchor: state.sourceAnchor
-                };
-                var xrefKey = tocAddCrossDocEntry(
-                    finalTitle,
-                    targetDocId,
-                    targetPageKey,
-                    finalTitle,
-                    state.sourcePage
-                );
-                linkAddEntryFromPending(pendingEntry, xrefKey);
-                linkedNoteFinishPendingCreate();
-                tocNavigateToCrossDoc(xrefKey, targetDocId, targetPageKey);
-            }
-
-            function linkedNoteFailPendingCreate(reason, detail) {
-                console.log("doc-links createLinkedNotebook librarian-failed",
-                    "reason=" + (reason || ""),
-                    detail ? String(detail) : "");
-                linkedNoteFinishPendingCreate();
-            }
-
-            function linkedNotePollPendingCreate() {
-                var state = _pendingLinkedNotebookCreate;
-                if (!state) {
-                    linkedNoteCreatePollTimer.stop();
-                    _creatingLinkedNotebook = false;
-                    return;
-                }
-
-                if (!state.targetDocId) {
-                    state.lookupAttempts = Number(state.lookupAttempts || 0) + 1;
-                    var lookupReply = linkedNoteBroker.sendSimpleSignal("lookupEntry", state.tempTitle);
-                    console.log("doc-links createLinkedNotebook lookup",
-                        "attempt=" + state.lookupAttempts,
-                        "reply=" + (lookupReply || ""));
-                    if (lookupReply && String(lookupReply).indexOf("ERROR:") !== 0) {
-                        var matches = String(lookupReply).split(/\s+/).filter(function (value) {
-                            return linkedNoteLooksLikeUuid(value);
-                        });
-                        if (matches.length === 1) {
-                            state.targetDocId = matches[0];
-                            if (state.finalTitle !== state.tempTitle) {
-                                var renameReply = linkedNoteBroker.sendSimpleSignal("renameEntry", state.targetDocId + "," + state.finalTitle);
-                                console.log("doc-links createLinkedNotebook rename",
-                                    "targetDocId=" + state.targetDocId,
-                                    "reply=" + (renameReply || ""));
-                            }
-                        } else if (matches.length > 1) {
-                            linkedNoteFailPendingCreate("ambiguous-lookup", lookupReply);
-                            return;
-                        }
-                    }
-
-                    if (!state.targetDocId) {
-                        if (state.lookupAttempts >= 40) {
-                            linkedNoteFailPendingCreate("lookup-timeout", lookupReply || "");
-                            return;
-                        }
-                        _pendingLinkedNotebookCreate = state;
-                        return;
-                    }
-                }
-
-                state.pageAttempts = Number(state.pageAttempts || 0) + 1;
-                var targetPageKey = linkedNoteReadFirstPageId(state.targetDocId);
-                if (!targetPageKey) {
-                    if (state.pageAttempts >= 40) {
-                        linkedNoteFailPendingCreate("page-timeout", state.targetDocId);
-                        return;
-                    }
-                    _pendingLinkedNotebookCreate = state;
-                    return;
-                }
-
-                linkedNoteFinalizeCreatedNotebook(state, state.targetDocId, targetPageKey);
-            }
-
-            function linkedNoteTryCreateViaLibrarian(state) {
-                var parentId = linkedNoteReadParentId(state.sourceDocId);
-                var tempTitle = linkedNoteCreateTempTitle(state.finalTitle || "Linked note");
-                var createParams = tempTitle;
-                if (parentId) {
-                    createParams += "," + parentId;
-                }
-
-                var createReply = linkedNoteBroker.sendSimpleSignal("createNotebook", createParams);
-                console.log("doc-links createLinkedNotebook librarian-create",
-                    "reply=" + (createReply || ""),
-                    "parentId=" + parentId,
-                    "tempTitle=" + tempTitle);
-
-                if (!createReply || String(createReply).trim() !== "ok") {
-                    return false;
-                }
-
-                state.parentId = parentId;
-                state.tempTitle = tempTitle;
-                state.lookupAttempts = 0;
-                state.pageAttempts = 0;
-                state.targetDocId = "";
-                _pendingLinkedNotebookCreate = state;
-                _creatingLinkedNotebook = true;
-                linkedNoteCreatePollTimer.start();
-                return true;
             }
 
             function lastDocBuildSidebarEntry() {
@@ -702,6 +492,480 @@ AFFECT [[1224665461898798997]]
                     LibraryController.setLastOpenedPage(document, currentPage);
                 }
                 navigator.explorer.open(recentDocumentId);
+            }
+
+            property int linkViewGeneration: 0
+            property var linkEntries: ({})
+            property bool linkLoading: false
+            property string _linkActiveDocId: ""
+            property var _linkStates: ({})
+            property int _linkSeq: 0
+            property string linkStorageError: ""
+            property string linkStorageErrorDocId: ""
+            property string linkCreateError: ""
+            property var currentPageLinkMarkers: []
+            property string linkedNoteXochitlDir: "file:///home/root/.local/share/remarkable/xochitl"
+            property int linkedNotePollIntervalMs: 150
+            property int linkedNoteCreateTimeoutMs: 12000
+            property int linkedNoteMaxPhaseAttempts: 40
+            property var _linkedNoteBroker: null
+            property var _linkedNoteCreateOp: null
+            readonly property bool _creatingLinkedNotebook: !!_linkedNoteCreateOp
+            property int _linkedNoteCreateSeq: 0
+
+            Timer {
+                id: linkedNoteCreateTimer
+                interval: ~&6504254477&~.linkedNotePollIntervalMs
+                repeat: false
+                running: false
+                onTriggered: ~&6504254477&~.linkedNoteAdvanceCreate()
+            }
+
+            Component.onDestruction: {
+                linkedNoteStopOp();
+            }
+
+            function linkClearCreateError() {
+                linkCreateError = "";
+            }
+
+            function linkedNoteReportError(reason, message) {
+                var msg = String(message || "Could not create linked note.");
+                linkCreateError = msg;
+                console.log("doc-links createLinkedNotebook error", "reason=" + String(reason || ""), msg);
+                try {
+                    ~&16765420033347753489&~({ ~&233736549263054&~: msg });
+                } catch (error) {
+                    console.log("doc-links createLinkedNotebook notify-failed", String(error));
+                }
+            }
+
+            function linkedNoteAcquireBroker() {
+                if (_linkedNoteBroker) {
+                    return _linkedNoteBroker;
+                }
+                try {
+                    var broker = Qt.createQmlObject(
+                        'import net.asivery.XoviMessageBroker 2.0; XoviMessageBroker { listeningFor: [] }',
+                        ~&6504254477&~
+                    );
+                    if (broker && typeof broker.sendSimpleSignal === "function") {
+                        _linkedNoteBroker = broker;
+                        return broker;
+                    }
+                    if (broker && typeof broker.destroy === "function") {
+                        broker.destroy();
+                    }
+                } catch (error) {
+                    console.log("doc-links createLinkedNotebook broker-unavailable", String(error));
+                }
+                return null;
+            }
+
+            function linkedNoteNormalizeUuid(value) {
+                var text = String(value === null || value === undefined ? "" : value).trim().toLowerCase();
+                return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(text) ? text : "";
+            }
+
+            function linkedNoteIsValidTempTitle(title) {
+                var text = String(title || "");
+                return text.length > 0 && /^[a-z0-9-]+$/.test(text) && !linkedNoteNormalizeUuid(text);
+            }
+
+            function linkedNoteRandomChunk() {
+                var raw = Math.floor(Math.random() * 2176782336).toString(36).replace(/[^a-z0-9]/g, "");
+                return raw || "0";
+            }
+
+            function linkedNoteCreateTempTitle(seq) {
+                var stamp = Date.now().toString(36).replace(/[^a-z0-9]/g, "");
+                return "doclinks-tmp-" + String(seq) + "-" + stamp + "-" + linkedNoteRandomChunk() + "-" + linkedNoteRandomChunk();
+            }
+
+            function linkedNoteCheckLibrarian(broker) {
+                if (!broker || typeof broker.sendSimpleSignal !== "function") {
+                    return {
+                        ok: false,
+                        reason: "broker-unavailable",
+                        message: "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                    };
+                }
+                var signals = ["lookupEntry", "createNotebook", "renameEntry"];
+                for (var i = 0; i < signals.length; ++i) {
+                    var reply = "";
+                    try {
+                        reply = String(broker.sendSimpleSignal(signals[i], "") || "").trim();
+                    } catch (error) {
+                        return {
+                            ok: false,
+                            reason: "broker-error",
+                            message: "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                        };
+                    }
+                    if (!reply) {
+                        return {
+                            ok: false,
+                            reason: "librarian-absent",
+                            message: "Create linked note requires a compatible rm-librarian extension."
+                        };
+                    }
+                    if (reply.toLowerCase().indexOf("extension not initialized") >= 0) {
+                        return {
+                            ok: false,
+                            reason: "librarian-incompatible",
+                            message: "rm-librarian is not initialized or is incompatible with this firmware."
+                        };
+                    }
+                    if (reply.indexOf("ERROR:") !== 0) {
+                        return {
+                            ok: false,
+                            reason: "librarian-incompatible",
+                            message: "rm-librarian responded unexpectedly and may be incompatible with this firmware."
+                        };
+                    }
+                }
+                return { ok: true };
+            }
+
+            function linkedNoteParseJsonObject(rawText) {
+                if (typeof rawText !== "string") return null;
+                var trimmed = rawText.trim();
+                if (!trimmed || trimmed.charAt(0) !== "{") return null;
+                try {
+                    var parsed = JSON.parse(trimmed);
+                    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+                } catch (error) {
+                    return null;
+                }
+            }
+
+            function linkedNoteParseLookupReply(replyText) {
+                var trimmed = String(replyText === null || replyText === undefined ? "" : replyText).trim();
+                if (!trimmed) {
+                    return { status: "error", reason: "librarian-unavailable" };
+                }
+                if (trimmed.indexOf("ERROR:") === 0) {
+                    if (trimmed.toLowerCase().indexOf("not found") >= 0) {
+                        return { status: "retry" };
+                    }
+                    return { status: "error", reason: "lookup-error", detail: trimmed };
+                }
+                var lines = trimmed.split(/\r?\n/);
+                var ids = [];
+                for (var i = 0; i < lines.length; ++i) {
+                    var uuid = linkedNoteNormalizeUuid(lines[i]);
+                    if (!uuid) {
+                        return { status: "error", reason: "lookup-unexpected", detail: trimmed };
+                    }
+                    ids.push(uuid);
+                }
+                if (ids.length === 1) {
+                    return { status: "found", id: ids[0] };
+                }
+                return {
+                    status: "error",
+                    reason: ids.length > 1 ? "lookup-ambiguous" : "lookup-unexpected",
+                    detail: trimmed
+                };
+            }
+
+            function linkedNoteVerifyCreatedMetadata(meta, op, nowMs) {
+                if (!meta || typeof meta !== "object" || Array.isArray(meta) || !op) return false;
+                if (!op.targetDocId || op.targetDocId === op.sourceDocId) return false;
+                if (meta.type !== "DocumentType" || !!meta.deleted) return false;
+                if (String(meta.visibleName || "") !== op.tempTitle) return false;
+                var parent = String(meta.parent || "").trim().toLowerCase();
+                if (parent === "trash" || parent !== op.parentId) return false;
+                var rawTime = meta.createdTime !== undefined && meta.createdTime !== null && String(meta.createdTime).trim() !== ""
+                    ? meta.createdTime
+                    : meta.lastModified;
+                var ts = Number(rawTime);
+                if (!isFinite(ts) || ts <= 0) return false;
+                return ts >= (op.startedAtMs - 60000) && ts <= (nowMs + 60000);
+            }
+
+            function linkedNoteVerifyFinalMetadata(meta, op) {
+                if (!meta || typeof meta !== "object" || Array.isArray(meta) || !op) return false;
+                if (meta.type !== "DocumentType" || !!meta.deleted) return false;
+                if (String(meta.visibleName || "") !== op.finalTitle) return false;
+                var parent = String(meta.parent || "").trim().toLowerCase();
+                return parent !== "trash" && parent === op.parentId;
+            }
+
+            function linkedNoteExtractFirstPageId(content) {
+                if (!content || typeof content !== "object" || Array.isArray(content)) return "";
+                var cPages = content.cPages && Array.isArray(content.cPages.pages) ? content.cPages.pages : null;
+                if (cPages && cPages.length > 0) {
+                    var live = [];
+                    for (var i = 0; i < cPages.length; ++i) {
+                        var page = cPages[i];
+                        if (!page || typeof page !== "object") continue;
+                        if (page.deleted && page.deleted.value) continue;
+                        var pid = typeof page.id === "string" ? page.id.trim() : "";
+                        if (!pid) continue;
+                        var hasIdx = !!(page.idx && page.idx.value !== undefined && page.idx.value !== null && String(page.idx.value) !== "");
+                        live.push({ id: pid, hasIdx: hasIdx, idx: hasIdx ? String(page.idx.value) : "", order: i });
+                    }
+                    if (live.length > 0) {
+                        live.sort(function (a, b) {
+                            if (a.hasIdx && b.hasIdx && a.idx !== b.idx) {
+                                return a.idx < b.idx ? -1 : 1;
+                            }
+                            return a.order - b.order;
+                        });
+                        return live[0].id;
+                    }
+                }
+                var legacy = Array.isArray(content.pages) ? content.pages : null;
+                if (legacy) {
+                    for (var j = 0; j < legacy.length; ++j) {
+                        if (typeof legacy[j] === "string" && legacy[j].trim()) {
+                            return legacy[j].trim();
+                        }
+                    }
+                }
+                return "";
+            }
+
+            function linkedNoteMetadataPath(docId) {
+                return linkedNoteXochitlDir + "/" + docId + ".metadata";
+            }
+
+            function linkedNoteContentPath(docId) {
+                return linkedNoteXochitlDir + "/" + docId + ".content";
+            }
+
+            function linkedNoteReadJsonObjectAsync(path, callback) {
+                ~&7082020628281&~.linkXhr("GET", path, null, function (res) {
+                    if (!res || res.failed) {
+                        callback(null);
+                        return;
+                    }
+                    callback(linkedNoteParseJsonObject(res.text));
+                });
+            }
+
+            function linkedNoteIsOpCurrent(op) {
+                if (!op || _linkedNoteCreateOp !== op) return false;
+                var currentDocId = document ? String(document.id || "") : "";
+                return !!currentDocId && currentDocId === op.sourceDocId && linkViewGeneration === op.sourceViewGeneration;
+            }
+
+            function linkedNoteStopOp() {
+                _linkedNoteCreateOp = null;
+                linkedNoteCreateTimer.stop();
+            }
+
+            function linkedNoteFailOp(op, reason, message) {
+                if (op && _linkedNoteCreateOp !== op) return;
+                linkedNoteStopOp();
+                linkedNoteReportError(reason, message);
+            }
+
+            function linkedNoteSchedulePoll(op) {
+                if (!linkedNoteIsOpCurrent(op)) return;
+                linkedNoteCreateTimer.interval = linkedNotePollIntervalMs;
+                linkedNoteCreateTimer.start();
+            }
+
+            function linkedNoteTimeoutMessage(op) {
+                if (op.phase === "looking_up") {
+                    return "Timed out waiting for rm-librarian to create \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked.";
+                }
+                if (op.phase === "verifying_created") {
+                    return "Timed out verifying the new notebook \"" + op.tempTitle + "\". It was left unlinked.";
+                }
+                if (op.phase === "verifying_final") {
+                    if (!op.renameConfirmed) {
+                        return "Timed out waiting to rename \"" + op.tempTitle + "\" to \"" + op.finalTitle + "\". The notebook was left unlinked.";
+                    }
+                    return "Created \"" + op.finalTitle + "\" but timed out finding its first page. The notebook was left unlinked.";
+                }
+                return "Timed out creating linked note. Any notebook already started was left unlinked.";
+            }
+
+            function linkedNoteFinalizeCreatedNotebook(op, targetPageKey) {
+                if (!linkedNoteIsOpCurrent(op)) {
+                    return;
+                }
+                if (linkGetState(op.sourceDocId).status === "error") {
+                    linkedNoteFailOp(op, "storage-error", "Created \"" + op.finalTitle + "\" but saved links for this notebook became unreadable. The notebook was left unlinked.");
+                    return;
+                }
+                var finalTitle = op.finalTitle || "Linked note";
+                var targetDocId = op.targetDocId;
+                var pendingEntry = {
+                    sourceDocId: op.sourceDocId,
+                    targetDocId: targetDocId,
+                    targetPageKey: targetPageKey,
+                    targetDocName: finalTitle,
+                    sourcePage: op.sourcePage,
+                    sourcePageId: op.sourcePageId,
+                    sourceAnchor: op.sourceAnchor
+                };
+                var xrefKey = tocAddCrossDocEntry(
+                    finalTitle,
+                    targetDocId,
+                    targetPageKey,
+                    finalTitle,
+                    op.sourcePage
+                );
+                linkAddEntryFromPending(pendingEntry, xrefKey);
+                linkedNoteStopOp();
+                linkClearCreateError();
+                tocNavigateToCrossDoc(xrefKey, targetDocId, targetPageKey);
+            }
+
+            function linkedNoteAdvanceCreate() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkedNoteCreateTimer.stop();
+                    return;
+                }
+                if (op.waitingAsync) {
+                    return;
+                }
+                if (!linkedNoteIsOpCurrent(op)) {
+                    linkedNoteCancelOnDocumentChange();
+                    return;
+                }
+                if (Date.now() > op.deadlineMs || op.attempts >= linkedNoteMaxPhaseAttempts) {
+                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                    return;
+                }
+                var broker = linkedNoteAcquireBroker();
+                if (!broker) {
+                    linkedNoteFailOp(op, "broker-unavailable", "xovi-message-broker became unavailable. Any new notebook was left unlinked.");
+                    return;
+                }
+
+                if (op.phase === "looking_up") {
+                    op.attempts += 1;
+                    var lookupReply = "";
+                    try {
+                        lookupReply = String(broker.sendSimpleSignal("lookupEntry", op.tempTitle) || "");
+                    } catch (error) {
+                        linkedNoteFailOp(op, "lookup-error", "rm-librarian failed while looking up \"" + op.tempTitle + "\". No link was created.");
+                        return;
+                    }
+                    console.log("doc-links createLinkedNotebook lookup",
+                        "attempt=" + op.attempts,
+                        "reply=" + lookupReply);
+                    var parsed = linkedNoteParseLookupReply(lookupReply);
+                    if (parsed.status === "retry") {
+                        linkedNoteSchedulePoll(op);
+                        return;
+                    }
+                    if (parsed.status === "found") {
+                        op.targetDocId = parsed.id;
+                        op.phase = "verifying_created";
+                        op.attempts = 0;
+                        linkedNoteAdvanceCreate();
+                        return;
+                    }
+                    if (parsed.reason === "lookup-ambiguous") {
+                        linkedNoteFailOp(op, parsed.reason, "Multiple notebooks matched temporary title \"" + op.tempTitle + "\". Neither was renamed or linked.");
+                        return;
+                    }
+                    linkedNoteFailOp(op, parsed.reason, "rm-librarian lookup failed (" + (parsed.detail || parsed.reason) + "). No link was created.");
+                    return;
+                }
+
+                if (op.phase === "verifying_created") {
+                    op.attempts += 1;
+                    op.waitingAsync = true;
+                    linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
+                        if (!linkedNoteIsOpCurrent(op)) return;
+                        op.waitingAsync = false;
+                        if (!meta) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        if (!linkedNoteVerifyCreatedMetadata(meta, op, Date.now())) {
+                            linkedNoteFailOp(op, "verify-created-mismatch", "New notebook metadata did not match \"" + op.tempTitle + "\". It was not renamed or linked.");
+                            return;
+                        }
+                        op.phase = "renaming";
+                        op.attempts = 0;
+                        var renameReply = "";
+                        try {
+                            renameReply = String(broker.sendSimpleSignal("renameEntry", op.targetDocId + "," + op.finalTitle) || "").trim();
+                        } catch (error) {
+                            linkedNoteFailOp(op, "rename-error", "Created temporary notebook \"" + op.tempTitle + "\" but renaming it failed. It was left unlinked.");
+                            return;
+                        }
+                        console.log("doc-links createLinkedNotebook rename",
+                            "targetDocId=" + op.targetDocId,
+                            "reply=" + renameReply);
+                        if (renameReply !== "ok") {
+                            linkedNoteFailOp(op, "rename-rejected", "Created temporary notebook \"" + op.tempTitle + "\" but rm-librarian rejected renaming it (" + (renameReply || "no response") + "). It was left unlinked.");
+                            return;
+                        }
+                        op.renameRequested = true;
+                        op.phase = "verifying_final";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
+                    });
+                    return;
+                }
+
+                if (op.phase === "verifying_final") {
+                    op.attempts += 1;
+                    op.waitingAsync = true;
+                    var readFirstPage = function () {
+                        linkedNoteReadJsonObjectAsync(linkedNoteContentPath(op.targetDocId), function (content) {
+                            if (!linkedNoteIsOpCurrent(op)) return;
+                            op.waitingAsync = false;
+                            var pageId = linkedNoteExtractFirstPageId(content);
+                            if (!pageId) {
+                                linkedNoteSchedulePoll(op);
+                                return;
+                            }
+                            op.targetPageKey = pageId;
+                            linkedNoteFinalizeCreatedNotebook(op, pageId);
+                        });
+                    };
+                    if (!op.renameConfirmed) {
+                        linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
+                            if (!linkedNoteIsOpCurrent(op)) return;
+                            if (meta && linkedNoteVerifyFinalMetadata(meta, op)) {
+                                op.renameConfirmed = true;
+                                op.attempts = 0;
+                                readFirstPage();
+                                return;
+                            }
+                            op.waitingAsync = false;
+                            if (!meta) {
+                                linkedNoteSchedulePoll(op);
+                                return;
+                            }
+                            var parent = String(meta.parent || "").trim().toLowerCase();
+                            if (meta.type === "DocumentType" && !meta.deleted
+                                    && parent !== "trash" && parent === op.parentId
+                                    && String(meta.visibleName || "") === op.tempTitle) {
+                                linkedNoteSchedulePoll(op);
+                                return;
+                            }
+                            linkedNoteFailOp(op, "verify-final-mismatch", "Renamed notebook metadata did not match \"" + op.finalTitle + "\". No link was created.");
+                        });
+                        return;
+                    }
+                    readFirstPage();
+                    return;
+                }
+            }
+
+            function linkedNoteCancelOnDocumentChange() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkClearCreateError();
+                    return;
+                }
+                linkedNoteStopOp();
+                var message = op.notebookRequested
+                    ? "Stopped creating linked note when leaving this notebook. Any notebook already started was left unlinked."
+                    : "Stopped creating linked note when leaving this notebook. No linked note was created.";
+                linkedNoteReportError("canceled-document-changed", message);
             }
 
             function linkCloneEntriesMap(sourceMap) {
@@ -1791,59 +2055,148 @@ AFFECT [[1224665461898798997]]
             property ~&6503679477&~ _closeAfterCrossDocSave: ~&214625660372&~
 
             function tocCreateLinkedNotebook(sourceAnchor) {
-                if (!document || _creatingLinkedNotebook) {
+                var sourceDocId = document ? String(document.id || "") : "";
+                if (!sourceDocId || _linkedNoteCreateOp) {
                     return;
                 }
 
-                var createState = {
-                    finalTitle: "Linked note",
-                    sourceDocId: document.id || "",
+                linkClearCreateError();
+
+                if (linkGetState(sourceDocId).status === "error") {
+                    linkedNoteReportError(
+                        "storage-error",
+                        "Could not create linked note because saved links for this notebook are unreadable. No linked note was created."
+                    );
+                    return;
+                }
+
+                var broker = linkedNoteAcquireBroker();
+                if (!broker) {
+                    linkedNoteReportError(
+                        "broker-unavailable",
+                        "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                    );
+                    return;
+                }
+
+                var check = linkedNoteCheckLibrarian(broker);
+                if (!check.ok) {
+                    linkedNoteReportError(check.reason, check.message);
+                    return;
+                }
+
+                var nowMs = Date.now();
+                var token = ++_linkedNoteCreateSeq;
+                var op = {
+                    token: token,
+                    phase: "reading_parent",
+                    sourceDocId: sourceDocId,
+                    sourceViewGeneration: linkViewGeneration,
                     sourcePage: currentPage,
                     sourcePageId: currentPageId || (document ? document.idForPage(currentPage) : ""),
-                    sourceAnchor: linkNormalizeAnchor(sourceAnchor)
+                    sourceAnchor: linkNormalizeAnchor(sourceAnchor),
+                    parentId: "",
+                    tempTitle: "",
+                    finalTitle: "Linked note",
+                    startedAtMs: nowMs,
+                    deadlineMs: nowMs + linkedNoteCreateTimeoutMs,
+                    targetDocId: "",
+                    notebookRequested: false,
+                    renameRequested: false,
+                    renameConfirmed: false,
+                    targetPageKey: "",
+                    attempts: 0,
+                    waitingAsync: true
                 };
+                _linkedNoteCreateOp = op;
 
-                if (linkedNoteTryCreateViaLibrarian(createState)) {
-                    return;
-                }
+                linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.sourceDocId), function (meta) {
+                    if (!linkedNoteIsOpCurrent(op)) return;
+                    op.waitingAsync = false;
+                    if (!meta) {
+                        linkedNoteFailOp(
+                            op,
+                            "source-metadata-unreadable",
+                            "Could not read this notebook's folder metadata. No linked note was created."
+                        );
+                        return;
+                    }
+                    var rawParent = String(meta.parent === null || meta.parent === undefined ? "" : meta.parent).trim();
+                    var parentLower = rawParent.toLowerCase();
+                    if (parentLower === "trash") {
+                        linkedNoteFailOp(
+                            op,
+                            "source-in-trash",
+                            "Cannot create a linked note from a notebook in Trash."
+                        );
+                        return;
+                    }
+                    if (rawParent !== "") {
+                        var normalizedParent = linkedNoteNormalizeUuid(rawParent);
+                        if (!normalizedParent) {
+                            linkedNoteFailOp(
+                                op,
+                                "invalid-parent-id",
+                                "Could not verify this notebook's parent folder. No linked note was created."
+                            );
+                            return;
+                        }
+                        op.parentId = normalizedParent;
+                    }
 
-                _creatingLinkedNotebook = true;
-
-                try {
-                    var replyText = linkedNoteBroker.sendSimpleSignal("desktopClipboardCreateLinkedNotebook", createState.finalTitle);
-                    console.log("doc-links createLinkedNotebook native-reply", replyText || "");
-                    if (!replyText || String(replyText).indexOf("ERROR:") === 0) {
+                    var tempTitle = linkedNoteCreateTempTitle(op.token);
+                    if (!linkedNoteIsValidTempTitle(tempTitle)) {
+                        linkedNoteFailOp(
+                            op,
+                            "invalid-temp-title",
+                            "Could not generate a safe temporary title. No linked note was created."
+                        );
                         return;
                     }
 
-                    var reply = null;
+                    op.tempTitle = tempTitle;
+                    op.startedAtMs = Date.now();
+                    op.deadlineMs = op.startedAtMs + linkedNoteCreateTimeoutMs;
+
+                    var createParams = op.parentId ? (op.tempTitle + "," + op.parentId) : op.tempTitle;
+                    var createReply = "";
                     try {
-                        reply = JSON.parse(replyText);
+                        createReply = String(broker.sendSimpleSignal("createNotebook", createParams) || "").trim();
                     } catch (error) {
-                        console.log("doc-links createLinkedNotebook parse-error", String(error));
+                        linkedNoteFailOp(
+                            op,
+                            "create-error",
+                            "rm-librarian failed to start notebook creation. No linked note was created."
+                        );
                         return;
                     }
+                    console.log("doc-links createLinkedNotebook librarian-create",
+                        "reply=" + createReply,
+                        "parentId=" + op.parentId,
+                        "tempTitle=" + op.tempTitle);
 
-                    if (!reply || !reply.ok || !reply.targetDocId || !reply.targetPageKey) {
-                        console.log("doc-links createLinkedNotebook bad-reply", replyText || "");
+                    if (createReply === "ok") {
+                        op.notebookRequested = true;
+                        op.phase = "looking_up";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
                         return;
                     }
-
-                    var currentDocId = document ? (document.id || "") : "";
-                    if ((reply.currentDocId && currentDocId && reply.currentDocId !== currentDocId)
-                            || (createState.sourceDocId && currentDocId && createState.sourceDocId !== currentDocId)) {
-                        console.log("doc-links createLinkedNotebook source-not-restored",
-                            "sourceDocId=" + createState.sourceDocId,
-                            "currentDocId=" + currentDocId,
-                            "replyCurrentDocId=" + (reply.currentDocId || ""));
+                    var directUuid = linkedNoteNormalizeUuid(createReply);
+                    if (directUuid) {
+                        op.notebookRequested = true;
+                        op.targetDocId = directUuid;
+                        op.phase = "verifying_created";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
                         return;
                     }
-
-                    createState.finalTitle = reply.targetDocName || createState.finalTitle;
-                    linkedNoteFinalizeCreatedNotebook(createState, reply.targetDocId, reply.targetPageKey);
-                } finally {
-                    _creatingLinkedNotebook = false;
-                }
+                    linkedNoteFailOp(
+                        op,
+                        "create-rejected",
+                        "rm-librarian rejected notebook creation (" + (createReply || "no response") + "). No linked note was created."
+                    );
+                });
             }
 
             function tocStartCrossDocSelection(sourceAnchor) {
@@ -1956,6 +2309,7 @@ AFFECT [[1224665461898798997]]
                 _tocModelRebuilding = false;
                 _closeAfterCrossDocSave = false;
                 ++linkViewGeneration;
+                linkedNoteCancelOnDocumentChange();
                 var generation = linkViewGeneration;
                 var visit = navigator.pendingLinkVisit;
                 navigator.pendingLinkVisit = null;
@@ -3356,7 +3710,7 @@ INSERT {
         }
     }
 
-    readonly property string linkStorageErrorText: ~&15793094956877902211&~.linkStorageError || ""
+    readonly property string linkStorageErrorText: ~&15793094956877902211&~.linkStorageError || ~&15793094956877902211&~.linkCreateError || ""
 
     Item {
         id: linkStorageErrorChip
@@ -3390,7 +3744,13 @@ INSERT {
 
         MouseArea {
             anchors.fill: parent
-            onClicked: ~&15793094956877902211&~.linkClearStorageError()
+            onClicked: {
+                if (~&15793094956877902211&~.linkStorageError) {
+                    ~&15793094956877902211&~.linkClearStorageError();
+                } else {
+                    ~&15793094956877902211&~.linkClearCreateError();
+                }
+            }
         }
     }
 
