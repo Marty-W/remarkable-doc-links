@@ -2,19 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import io
 import json
 import shlex
 import subprocess
 import sys
-import tarfile
 import time
-import urllib.request
 from pathlib import Path
 from typing import Iterable
 
-BROKER_RELEASE_URL = "https://github.com/asivery/rm-xovi-extensions/releases/download/v18-23032026/xovi-aarch64.tar.gz"
-BROKER_TAR_MEMBER = "xovi/inactive-extensions/xovi-message-broker.so"
 DEFAULT_HOST = "remarkable"
 DEFAULT_USER = "root"
 DEFAULT_TIMEOUT = 30
@@ -28,26 +23,42 @@ class InstallError(RuntimeError):
     pass
 
 
-FILES = {
-    "betterToc.qmd": f"{REMOTE_QMD_DIR}/betterToc.qmd",
-    "linkToDocumentFromSelection.qmd": f"{REMOTE_QMD_DIR}/linkToDocumentFromSelection.qmd",
-    "linkBackGesture.qmd": f"{REMOTE_QMD_DIR}/linkBackGesture.qmd",
-    "xovi-message-broker.so": f"{REMOTE_EXT_DIR}/xovi-message-broker.so",
-}
-
-LEGACY_FILES = {
-    "desktop-clipboard-native.so": f"{REMOTE_EXT_DIR}/desktop-clipboard-native.so",
-    "remarkable-xovi-native.so": f"{REMOTE_EXT_DIR}/remarkable-xovi-native.so",
-}
-
-
 def script_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+def _load_inventory() -> tuple[dict[str, str], dict[str, str]]:
+    inputs_path = script_dir() / "inputs.json"
+    if inputs_path.is_file():
+        data = json.loads(inputs_path.read_text(encoding="utf-8"))
+        files = {
+            name: str(meta["remote_path"])
+            for name, meta in data["owned_qmds"].items()
+        }
+        legacy = {
+            name: str(remote_path)
+            for name, remote_path in data["legacy_files"].items()
+        }
+        return files, legacy
+    return (
+        {
+            "docLinks.qmd": f"{REMOTE_QMD_DIR}/docLinks.qmd",
+            "linkToDocumentFromSelection.qmd": f"{REMOTE_QMD_DIR}/linkToDocumentFromSelection.qmd",
+        },
+        {
+            "desktop-clipboard-native.so": f"{REMOTE_EXT_DIR}/desktop-clipboard-native.so",
+            "remarkable-xovi-native.so": f"{REMOTE_EXT_DIR}/remarkable-xovi-native.so",
+            "linkBackGesture.qmd": f"{REMOTE_QMD_DIR}/linkBackGesture.qmd",
+        },
+    )
+
+
+FILES, LEGACY_FILES = _load_inventory()
+
+
 def version() -> str:
     version_path = script_dir() / "VERSION"
-    return version_path.read_text().strip() if version_path.exists() else "0.0.0"
+    return version_path.read_text(encoding="utf-8").strip() if version_path.exists() else "0.0.0"
 
 
 def release_payload_path(name: str) -> Path:
@@ -56,7 +67,7 @@ def release_payload_path(name: str) -> Path:
 
 def source_payload_path(name: str) -> Path:
     root = script_dir()
-    if name in {"betterToc.qmd", "linkToDocumentFromSelection.qmd", "linkBackGesture.qmd"}:
+    if name in FILES:
         return root / "files" / name
     raise InstallError(f"Unknown payload: {name}")
 
@@ -177,21 +188,11 @@ def restart_xovi(host: str, user: str, transport: str) -> str:
     return transport_name
 
 
-def download_broker_binary() -> bytes:
-    with urllib.request.urlopen(BROKER_RELEASE_URL, timeout=60) as response:
-        archive_bytes = response.read()
-    with tarfile.open(fileobj=io.BytesIO(archive_bytes), mode="r:gz") as tar:
-        member = tar.extractfile(BROKER_TAR_MEMBER)
-        if member is None:
-            raise InstallError(f"Missing {BROKER_TAR_MEMBER} in broker archive")
-        return member.read()
-
-
 def remote_backup_dir(timestamp: str) -> str:
     return f"{BACKUP_ROOT}/{timestamp}"
 
 
-def backup_files(host: str, user: str, transport: str, *, skip_broker: bool) -> tuple[str, dict[str, object]]:
+def backup_files(host: str, user: str, transport: str) -> tuple[str, dict[str, object]]:
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     backup_dir = remote_backup_dir(timestamp)
     run_remote(host, user, transport, f"mkdir -p {shlex.quote(backup_dir)}")
@@ -204,8 +205,6 @@ def backup_files(host: str, user: str, transport: str, *, skip_broker: bool) -> 
     }
 
     for local_name, remote_path in FILES.items():
-        if skip_broker and local_name == "xovi-message-broker.so":
-            continue
         existed = remote_exists(host, user, transport, remote_path)
         backup_name = Path(remote_path).name
         if existed:
@@ -254,15 +253,10 @@ def backup_files(host: str, user: str, transport: str, *, skip_broker: bool) -> 
     return backup_dir, manifest
 
 
-def install_files(host: str, user: str, transport: str, *, skip_broker: bool) -> dict[str, str]:
+def install_files(host: str, user: str, transport: str) -> dict[str, str]:
     transports: dict[str, str] = {}
     for local_name, remote_path in FILES.items():
-        if skip_broker and local_name == "xovi-message-broker.so":
-            continue
-        if local_name == "xovi-message-broker.so":
-            payload = download_broker_binary()
-        else:
-            payload = resolve_payload_path(local_name).read_bytes()
+        payload = resolve_payload_path(local_name).read_bytes()
         transports[local_name] = write_remote_bytes(host, user, transport, remote_path, payload, timeout=90)
     return transports
 
@@ -282,7 +276,6 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
         default="auto",
         help="transport preference (default: auto)",
     )
-    parser.add_argument("--skip-broker", action="store_true", help="do not install xovi-message-broker.so")
     return parser.parse_args(list(argv) if argv is not None else None)
 
 
@@ -290,8 +283,8 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
 
     ensure_xovi(args.host, args.user, args.transport)
-    backup_dir, manifest = backup_files(args.host, args.user, args.transport, skip_broker=args.skip_broker)
-    transports = install_files(args.host, args.user, args.transport, skip_broker=args.skip_broker)
+    backup_dir, manifest = backup_files(args.host, args.user, args.transport)
+    transports = install_files(args.host, args.user, args.transport)
     cleanup_legacy_files(args.host, args.user, args.transport)
     restart_transport = restart_xovi(args.host, args.user, args.transport)
 
@@ -300,15 +293,13 @@ def main(argv: Iterable[str] | None = None) -> int:
     print(f"Restarted XOVI via: {restart_transport}")
     for entry in manifest["files"]:
         local_name = entry["local_name"]
-        if args.skip_broker and local_name == "xovi-message-broker.so":
-            continue
         if local_name in transports:
             print(f"- {local_name}: {transports[local_name]} -> {entry['remote_path']}")
         elif entry.get("legacy"):
-            print(f"- removed legacy plugin copy: {entry['remote_path']}")
+            print(f"- removed legacy copy: {entry['remote_path']}")
 
-    print("\nNote: this bundle replaces any existing betterToc.qmd with the bundled modified fork.")
-    print("If you also installed upstream betterToc elsewhere, disable or uninstall that package to avoid future overwrite.")
+    print("\nNote: upstream betterToc.qmd is left untouched and must be installed separately.")
+    print("Install xovi-message-broker and firmware-compatible rm-librarian separately if you use Create linked note.")
     return 0
 
 
