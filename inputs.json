@@ -1,6 +1,16 @@
 {
   "package": "remarkable-doc-links",
   "firmware": "3.26.0.68",
+  "supported_firmwares": [
+    "3.26.0.68"
+  ],
+  "supported_architectures": [
+    "aarch64"
+  ],
+  "unsafe_qmds": [
+    "openDocumentListener.qmd",
+    "floating.qmd"
+  ],
   "license": "GPL-3.0-only",
   "owned_qmds": {
     "docLinks.qmd": {
@@ -15,6 +25,7 @@
   "release_files": [
     "README.md",
     "THIRD_PARTY.md",
+    "doc_links_tablet.py",
     "install.py",
     "uninstall.py",
     "VERSION",
@@ -39,6 +50,21 @@
       "commit": "2de6891b9456b6b673428adf677073096f341404",
       "upstream_path": "3.26/betterToc.qmd",
       "sha256": "8e7470f00843bf0795155c443c9ebf65caf15b371047c1ee963df3e2d20acb29",
+      "recognized_legacy_sha256": [
+        "fe9202054876c4359d838838801aff7de5555fa4dbcbeb5ccf2f4a51d79df566",
+        "bd4bdf2d960c272b1c6271cd85edbad33b6378ccbb20fd33a74f4d4a88df3d87",
+        "96d288c66e31ee80571961b5780c614988659dcc905c8078e46553c23ffd7f1b",
+        "a14d275e13356bb4a0a997396e752344c41df74aa40eaeab46c36b8fe6b9faca",
+        "accab7655ecbf82bbf122047583ced87a671edf67c7ac2ee4ff4fe745ee03c20",
+        "daad8a9008fa8c83232954ea026d8d4109f9dcd5560ed74359e8204839f6d0a6",
+        "434e79838f11a737eb5d6d90a71e93cefbe60d15e4abcfa5f5220933ab523b7c",
+        "4c4c1f971db5b63b69b90c68f06ce271caf4766612771562be1f26b2ac145727",
+        "ad308e3c1f947c6c90f66b0d2235efe5d5000ed0182677e939c6eb088613d20a",
+        "f41c5192f63299026e35d7ca3a3f59abe64540aadde57f70daa6c09d9c3b5373",
+        "285a854f128b35830a313a8a67ad1fd2b3616f9674a3d16d7e0c44050bd1eb6a",
+        "49039dea69384a348a5962e5d24cc0b74cf206a98ba24ff11ee6df0cef8ce44b",
+        "fe69c9b229cba51f73d6f3618687e0a1f848518749417b40097439083e4f3383"
+      ],
       "license": "GPL-3.0-only",
       "bundled": false,
       "fixture_path": "../../tests/fixtures/doc-links/upstream/betterToc.qmd"
@@ -57,6 +83,13 @@
     "desktop-clipboard-native.so": "/home/root/xovi/extensions.d/desktop-clipboard-native.so",
     "remarkable-xovi-native.so": "/home/root/xovi/extensions.d/remarkable-xovi-native.so",
     "linkBackGesture.qmd": "/home/root/xovi/exthome/qt-resource-rebuilder/linkBackGesture.qmd"
+  },
+  "recognized_legacy_sha256": {
+    "linkBackGesture.qmd": [
+      "f7d2ec8f9afacff6c6ebbceaa247dfb4735df064bcafb219337cd6300cf0a646"
+    ],
+    "desktop-clipboard-native.so": [],
+    "remarkable-xovi-native.so": []
   },
   "forbidden_bundle_entries": [
     "betterToc.qmd",

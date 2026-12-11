@@ -76,11 +76,14 @@ The installer writes only doc-links' own files (declared in [`inputs.json`](./in
 - `/home/root/xovi/exthome/qt-resource-rebuilder/docLinks.qmd`
 - `/home/root/xovi/exthome/qt-resource-rebuilder/linkToDocumentFromSelection.qmd`
 
-Backups are stored on the tablet under:
+Backups and install state are stored on the tablet under `/home/root/.local/share/remarkable-doc-links/`:
 
-- `/home/root/.local/share/remarkable-doc-links/backups/<timestamp>/`
+- `backups/<timestamp>-<run_id>/` — verified pre-run backup (`manifest.json` + `files/`)
+- `state/baseline/` — immutable original pre-first-install baseline preserved across reinstalls
+- `state/staging/<run_id>/` — staged payloads verified before touching live files
+- `state/writer.lock/` and `state/transaction.json` — single-writer lock and crash-recovery state
 
-If a tablet still has retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, or `remarkable-xovi-native.so`), the installer backs them up and removes those legacy copies during install. Upstream `betterToc.qmd` and `xovi-message-broker.so` are never touched or removed.
+If a tablet still has retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, or `remarkable-xovi-native.so`), the installer only backs up and removes copies whose sha256 is recognized (in [`inputs.json`](./inputs.json) or explicitly via `--recognize-legacy-sha256 NAME=SHA256`), refusing unrecognized copies before touching live files. Upstream `betterToc.qmd` is left untouched when it matches the pinned upstream sha256; recognized historical doc-links forks of `betterToc.qmd` can be migrated explicitly with `--upstream-bettertoc <path>`. Shared extensions (`xovi-message-broker.so`, `librarian-aarch64.so`) are never downloaded, downgraded, or removed.
 
 ## Separate extensions required for Create linked note
 
@@ -105,6 +108,12 @@ Useful options:
 ```bash
 python3 install.py --host remarkable
 python3 install.py --transport ssh
+python3 install.py --no-activate
+python3 install.py --resume
+python3 install.py --resume --retry-activate
+python3 install.py --rollback
+python3 install.py --upstream-bettertoc /path/to/upstream/betterToc.qmd
+python3 install.py --recognize-legacy-sha256 remarkable-xovi-native.so=<sha256>
 ```
 
 Installer expectations:
@@ -112,15 +121,17 @@ Installer expectations:
 - `python3` on your desktop/laptop
 - `ssh` and/or `tailscale ssh`
 - working SSH access to `root@remarkable`
-- XOVI and upstream `betterToc.qmd` already installed on the tablet
+- Paper Pro (`aarch64`) on supported firmware (`3.26.0.68`) with XOVI and untouched upstream `betterToc.qmd`
 
-The installer will:
+The installer runs a staged, single-writer transaction:
 
-1. verify that XOVI exists on the tablet and that `/home/root/xovi/exthome/qt-resource-rebuilder/betterToc.qmd` matches the pinned untouched upstream sha256 (refusing cleanly before any write or restart if missing or modified)
-2. back up any existing owned or legacy doc-links files
-3. install `docLinks.qmd` and `linkToDocumentFromSelection.qmd`
-4. remove any retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, `remarkable-xovi-native.so`)
-5. restart XOVI via `/home/root/xovi/start`
+1. **Preflight** (read-only): selects one transport (`tailscale-ssh` or `ssh`) before any mutation, runs pre-install health checks (`bin/doctor --preflight` when present), verifies firmware, architecture, free space, active `xochitl` PID, absence of unsafe QMDs (`openDocumentListener.qmd`, `floating.qmd`), `betterToc.qmd`, legacy file hashes, and existing `state/baseline` integrity
+2. **Stage**: transfers payloads to `state/staging/<run_id>/` and verifies every `sha256sum`
+3. **Back up**: saves and verifies all touched targets into `backups/<timestamp>-<run_id>/`, creating immutable `state/baseline/` atomically on first install and preserving it across reinstalls
+4. **Apply**: copies verified staged files to temp paths in each target directory, atomically renames them into place, removes recognized legacy files, and verifies live hashes (stopping here with `--no-activate`)
+5. **Activate**: re-checks unsafe QMDs right before `/home/root/xovi/start`, verifies a new active `xochitl` PID with XOVI injected and `/run/xovi-mb`, runs post-install `bin/doctor`, and releases the lock
+
+If an install is interrupted or a remote reply is ambiguous, the installer stops without replaying writes or restarts. Run `python3 install.py --resume` to inspect verified tablet state and finish without replaying completed steps, or `python3 install.py --rollback` to restore pre-run files from the verified backup. If activation stopped while `xochitl` stayed on its pre-start PID, `--resume` refuses a blind restart until you explicitly pass `--resume --retry-activate` (or `--rollback`).
 
 ## Uninstall / restore
 
