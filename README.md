@@ -116,7 +116,7 @@ Installer expectations:
 
 The installer will:
 
-1. verify that XOVI exists on the tablet
+1. verify that XOVI exists on the tablet and that `/home/root/xovi/exthome/qt-resource-rebuilder/betterToc.qmd` matches the pinned untouched upstream sha256 (refusing cleanly before any write or restart if missing or modified)
 2. back up any existing owned or legacy doc-links files
 3. install `docLinks.qmd` and `linkToDocumentFromSelection.qmd`
 4. remove any retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, `remarkable-xovi-native.so`)

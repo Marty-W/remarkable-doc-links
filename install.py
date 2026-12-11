@@ -27,7 +27,7 @@ def script_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
-def _load_inventory() -> tuple[dict[str, str], dict[str, str]]:
+def _load_inventory() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
     inputs_path = script_dir() / "inputs.json"
     if inputs_path.is_file():
         data = json.loads(inputs_path.read_text(encoding="utf-8"))
@@ -39,7 +39,14 @@ def _load_inventory() -> tuple[dict[str, str], dict[str, str]]:
             name: str(remote_path)
             for name, remote_path in data["legacy_files"].items()
         }
-        return files, legacy
+        bt = data.get("pinned_upstream", {}).get("betterToc.qmd", {})
+        pinned_bt = {
+            "sha256": str(bt.get("sha256", "")),
+            "commit": str(bt.get("commit", "")),
+            "repo": str(bt.get("repo", "")),
+            "upstream_path": str(bt.get("upstream_path", "")),
+        }
+        return files, legacy, pinned_bt
     return (
         {
             "docLinks.qmd": f"{REMOTE_QMD_DIR}/docLinks.qmd",
@@ -50,10 +57,16 @@ def _load_inventory() -> tuple[dict[str, str], dict[str, str]]:
             "remarkable-xovi-native.so": f"{REMOTE_EXT_DIR}/remarkable-xovi-native.so",
             "linkBackGesture.qmd": f"{REMOTE_QMD_DIR}/linkBackGesture.qmd",
         },
+        {
+            "sha256": "8e7470f00843bf0795155c443c9ebf65caf15b371047c1ee963df3e2d20acb29",
+            "commit": "2de6891b9456b6b673428adf677073096f341404",
+            "repo": "https://github.com/rmitchellscott/xovi-qmd-extensions",
+            "upstream_path": "3.26/betterToc.qmd",
+        },
     )
 
 
-FILES, LEGACY_FILES = _load_inventory()
+FILES, LEGACY_FILES, PINNED_BETTERTOC = _load_inventory()
 
 
 def version() -> str:
@@ -183,6 +196,35 @@ def ensure_xovi(host: str, user: str, transport: str) -> None:
     )
 
 
+def ensure_upstream_bettertoc(host: str, user: str, transport: str) -> None:
+    expected = PINNED_BETTERTOC.get("sha256", "")
+    commit = PINNED_BETTERTOC.get("commit", "")
+    repo = PINNED_BETTERTOC.get("repo", "")
+    upstream_path = PINNED_BETTERTOC.get("upstream_path", "3.26/betterToc.qmd")
+    remote_bt = f"{REMOTE_QMD_DIR}/betterToc.qmd"
+    if not expected:
+        raise InstallError("Pinned upstream betterToc.qmd sha256 is missing from inputs.json")
+    _, stdout, _ = run_remote(
+        host,
+        user,
+        transport,
+        f"if [ -f {shlex.quote(remote_bt)} ]; then sha256sum {shlex.quote(remote_bt)}; fi",
+    )
+    actual = stdout.strip().split()[0] if stdout.strip() else ""
+    if not actual:
+        raise InstallError(
+            f"Upstream {remote_bt} is missing on the tablet. "
+            f"Install untouched upstream {upstream_path} from {repo} commit {commit} "
+            f"(sha256 {expected}) separately before installing doc-links. No files were changed."
+        )
+    if actual != expected:
+        raise InstallError(
+            f"Incompatible {remote_bt} on tablet (sha256 {actual}, expected pinned upstream {expected}). "
+            f"Restore untouched upstream {upstream_path} from {repo} commit {commit} separately before "
+            f"installing doc-links. Left betterToc.qmd untouched and did not restart XOVI."
+        )
+
+
 def restart_xovi(host: str, user: str, transport: str) -> str:
     transport_name, _, _ = run_remote(host, user, transport, REMOTE_START_CMD, timeout=90)
     return transport_name
@@ -283,6 +325,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
 
     ensure_xovi(args.host, args.user, args.transport)
+    ensure_upstream_bettertoc(args.host, args.user, args.transport)
     backup_dir, manifest = backup_files(args.host, args.user, args.transport)
     transports = install_files(args.host, args.user, args.transport)
     cleanup_legacy_files(args.host, args.user, args.transport)

@@ -4,8 +4,10 @@ from __future__ import annotations
 import argparse
 import fnmatch
 import hashlib
+import importlib.util
 import json
 import shutil
+import sys
 import tarfile
 from pathlib import Path
 from typing import Iterable
@@ -60,6 +62,8 @@ def verify_inputs(
     root: Path = ROOT,
     inputs_path: Path = DEFAULT_INPUTS,
     upstream_bettertoc: Path | None = None,
+    stock_qml_dir: Path | None = None,
+    hashtab_path: Path | None = None,
 ) -> dict[str, str]:
     owned_qmds = manifest["owned_qmds"]
     release_files = manifest["release_files"]
@@ -136,28 +140,53 @@ def verify_inputs(
     lib_ver = str(lib_info.get("version", ""))
     if not bt_commit or bt_commit not in third_party_text:
         raise ReleaseError(f"THIRD_PARTY.md must cite pinned upstream betterToc commit {bt_commit}")
+    if not bt_sha or bt_sha not in third_party_text:
+        raise ReleaseError(f"THIRD_PARTY.md must cite pinned upstream betterToc sha256 {bt_sha}")
     if not lib_ver or lib_ver not in third_party_text:
         raise ReleaseError(f"THIRD_PARTY.md must cite pinned rm-librarian version {lib_ver}")
 
-    fixture_candidate: Path | None = None
-    explicit_upstream = upstream_bettertoc is not None
     if upstream_bettertoc is not None:
-        fixture_candidate = upstream_bettertoc
+        fixture_candidate = upstream_bettertoc.resolve()
     elif bt_info.get("fixture_path"):
-        candidate = (inputs_path.parent / str(bt_info["fixture_path"])).resolve()
-        if candidate.exists():
-            fixture_candidate = candidate
+        fixture_candidate = (inputs_path.parent / str(bt_info["fixture_path"])).resolve()
+    else:
+        raise ReleaseError("Declared inputs manifest missing pinned upstream betterToc.qmd fixture_path")
 
-    if fixture_candidate is not None:
-        if not fixture_candidate.is_file():
-            raise ReleaseError(f"Upstream betterToc.qmd not found: {fixture_candidate}")
-        actual_bt = sha256_file(fixture_candidate)
-        if actual_bt != bt_sha:
-            raise ReleaseError(
-                f"Pinned upstream betterToc.qmd sha256 mismatch: got {actual_bt}, expected {bt_sha}"
-            )
-    elif explicit_upstream:
-        raise ReleaseError("Upstream betterToc.qmd path was not provided")
+    if not fixture_candidate.is_file():
+        raise ReleaseError(f"Pinned upstream betterToc.qmd not found: {fixture_candidate}")
+    actual_bt = sha256_file(fixture_candidate)
+    if actual_bt != bt_sha:
+        raise ReleaseError(
+            f"Pinned upstream betterToc.qmd sha256 mismatch: got {actual_bt}, expected {bt_sha}"
+        )
+
+    fixtures_root = fixture_candidate.parent.parent
+    stock_dir = stock_qml_dir.resolve() if stock_qml_dir is not None else fixtures_root / "stock-qml"
+    hashtab_file = hashtab_path.resolve() if hashtab_path is not None else fixtures_root / "hashtab.json"
+    stock_sums = fixtures_root / "stock-qml-checksums.json"
+    verify_script = ROOT / "verify_patches.py"
+    if not verify_script.is_file():
+        raise ReleaseError(f"Patch verifier missing: {verify_script}")
+    spec = importlib.util.spec_from_file_location("doc_links_verify_patches", verify_script)
+    if spec is None or spec.loader is None:
+        raise ReleaseError(f"Could not load patch verifier: {verify_script}")
+    vp = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = vp
+    spec.loader.exec_module(vp)
+    qmd_paths = [fixture_candidate] + [root / str(meta["path"]) for meta in owned_qmds.values()]
+    try:
+        vp.verify_patches(
+            stock_qml_dir=stock_dir,
+            hashtab_path=hashtab_file,
+            qmd_paths=qmd_paths,
+            upstream_bettertoc=fixture_candidate,
+            expected_upstream_sha256=bt_sha,
+            emit_dir=None,
+            strict=True,
+            stock_checksums_path=stock_sums if stock_sums.is_file() else None,
+        )
+    except vp.PatchError as exc:
+        raise ReleaseError(f"Patch verification failed: {exc}") from exc
 
     return checksums
 
@@ -170,12 +199,16 @@ def build_release(
     inputs_path: Path = DEFAULT_INPUTS,
     dist_dir: Path = DIST_DIR,
     upstream_bettertoc: Path | None = None,
+    stock_qml_dir: Path | None = None,
+    hashtab_path: Path | None = None,
 ) -> Path:
     source_checksums = verify_inputs(
         manifest,
         root=root,
         inputs_path=inputs_path,
         upstream_bettertoc=upstream_bettertoc,
+        stock_qml_dir=stock_qml_dir,
+        hashtab_path=hashtab_path,
     )
 
     package_name = str(manifest["package"])
@@ -297,7 +330,9 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--version", help="override version string")
     parser.add_argument("--dist-dir", type=Path, default=DIST_DIR, help="output directory (default: dist/)")
     parser.add_argument("--inputs", type=Path, default=DEFAULT_INPUTS, help="declared inputs manifest (default: inputs.json)")
-    parser.add_argument("--upstream-bettertoc", type=Path, default=None, help="optional upstream betterToc.qmd path to verify against pinned sha256")
+    parser.add_argument("--upstream-bettertoc", type=Path, default=None, help="explicit upstream betterToc.qmd path to verify against pinned sha256")
+    parser.add_argument("--stock-qml", type=Path, default=None, help="explicit stock QML fixture directory for patch verification")
+    parser.add_argument("--hashtab", type=Path, default=None, help="explicit hashtab.json for patch verification")
     parser.add_argument("--no-archives", action="store_true", help="only build the directory tree")
     return parser.parse_args(list(argv) if argv is not None else None)
 
@@ -315,6 +350,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         inputs_path=inputs_path,
         dist_dir=args.dist_dir,
         upstream_bettertoc=args.upstream_bettertoc,
+        stock_qml_dir=args.stock_qml,
+        hashtab_path=args.hashtab,
     )
     print(f"Built release tree: {release_root}")
 

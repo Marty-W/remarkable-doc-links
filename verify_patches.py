@@ -1524,6 +1524,32 @@ def apply_qmd_file(
     return touched
 
 
+def verify_stock_checksums(stock_qml_dir: Path, checksums_path: Path) -> None:
+    if not checksums_path.is_file():
+        raise PatchError(f"Stock QML checksum manifest not found: {checksums_path}")
+    try:
+        expected = json.loads(checksums_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise PatchError(f"Invalid JSON in stock QML checksum manifest {checksums_path}: {exc}") from exc
+    if not isinstance(expected, dict) or not expected:
+        raise PatchError(f"Stock QML checksum manifest must be a non-empty object: {checksums_path}")
+
+    actual: dict[str, str] = {}
+    for p in sorted(stock_qml_dir.rglob("*.qml")):
+        rel = "/" + p.relative_to(stock_qml_dir).as_posix()
+        actual[rel] = sha256_file(p)
+
+    if sorted(actual.keys()) != sorted(expected.keys()):
+        missing = sorted(set(expected) - set(actual))
+        extra = sorted(set(actual) - set(expected))
+        raise PatchError(f"Stock QML inventory mismatch: missing={missing}, extra={extra}")
+
+    for rel, want in sorted(expected.items()):
+        got = actual[rel]
+        if got != want:
+            raise PatchError(f"Stock QML checksum mismatch for {rel}: got {got}, expected {want}")
+
+
 def verify_patches(
     *,
     stock_qml_dir: Path,
@@ -1533,23 +1559,41 @@ def verify_patches(
     expected_upstream_sha256: str | None,
     emit_dir: Path | None,
     strict: bool = True,
+    stock_checksums_path: Path | None = None,
 ) -> dict[str, str]:
     if not stock_qml_dir.is_dir():
         raise PatchError(f"Stock QML directory not found: {stock_qml_dir}")
     if not hashtab_path.is_file():
         raise PatchError(f"Hashtab file not found: {hashtab_path}")
+    if stock_checksums_path is not None:
+        verify_stock_checksums(stock_qml_dir, stock_checksums_path)
 
     hashtab: dict[str, str] = json.loads(hashtab_path.read_text(encoding="utf-8"))
 
+    # Match upstream checks against the actual betterToc.qmd bytes being applied.
+    applied_bt = [p for p in qmd_paths if p.name == "betterToc.qmd"]
+    if len(applied_bt) > 1:
+        raise PatchError(f"Multiple betterToc.qmd files supplied: {[str(p) for p in applied_bt]}")
+    checked_upstream = applied_bt[0] if applied_bt else upstream_bettertoc
+
     upstream_before: str | None = None
-    if upstream_bettertoc is not None:
-        if not upstream_bettertoc.is_file():
-            raise PatchError(f"Upstream betterToc.qmd not found: {upstream_bettertoc}")
-        upstream_before = sha256_file(upstream_bettertoc)
+    if checked_upstream is not None:
+        if not checked_upstream.is_file():
+            raise PatchError(f"Upstream betterToc.qmd not found: {checked_upstream}")
+        upstream_before = sha256_file(checked_upstream)
         if expected_upstream_sha256 and upstream_before != expected_upstream_sha256:
             raise PatchError(
                 f"Upstream betterToc.qmd sha256 mismatch: got {upstream_before}, expected {expected_upstream_sha256}"
             )
+    if (
+        upstream_bettertoc is not None
+        and checked_upstream is not None
+        and upstream_bettertoc.resolve() != checked_upstream.resolve()
+        and expected_upstream_sha256
+    ):
+        raise PatchError(
+            f"Applied betterToc.qmd ({checked_upstream}) differs from --upstream-bettertoc ({upstream_bettertoc})"
+        )
 
     qml_tree = load_qml_tree(stock_qml_dir)
     if not qml_tree:
@@ -1560,7 +1604,7 @@ def verify_patches(
     for qmd_path in ordered:
         if not qmd_path.is_file():
             raise PatchError(f"QMD patch file not found: {qmd_path}")
-        is_upstream = upstream_bettertoc is not None and qmd_path.resolve() == upstream_bettertoc.resolve()
+        is_upstream = checked_upstream is not None and qmd_path.resolve() == checked_upstream.resolve()
         apply_qmd_file(
             qml_tree,
             qmd_path,
@@ -1569,8 +1613,8 @@ def verify_patches(
             forbid_rebuild_replace=not is_upstream,
         )
 
-    if upstream_bettertoc is not None:
-        upstream_after = sha256_file(upstream_bettertoc)
+    if checked_upstream is not None:
+        upstream_after = sha256_file(checked_upstream)
         if upstream_after != upstream_before:
             raise PatchError("Upstream betterToc.qmd was modified during patch verification")
 
@@ -1594,8 +1638,10 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
 
     parser = argparse.ArgumentParser(description="Apply and strictly verify doc-links QMD patches offline")
     parser.add_argument("--stock-qml", type=Path, default=fixtures / "stock-qml")
+    parser.add_argument("--stock-checksums", type=Path, default=fixtures / "stock-qml-checksums.json")
+    parser.add_argument("--allow-unpinned-stock", action="store_true", help="Skip stock QML checksum verification")
     parser.add_argument("--hashtab", type=Path, default=fixtures / "hashtab.json")
-    parser.add_argument("--upstream-bettertoc", type=Path, default=fixtures / "upstream" / "betterToc.qmd")
+    parser.add_argument("--upstream-bettertoc", type=Path, default=None)
     parser.add_argument("--inputs", type=Path, default=plugin_root / "inputs.json")
     parser.add_argument("--expected-upstream-sha256", default=None)
     parser.add_argument("--qmd", type=Path, action="append", default=None, help="QMD file to apply (repeatable)")
@@ -1607,17 +1653,33 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
 def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     plugin_root = Path(__file__).resolve().parent
+    default_upstream = plugin_root.parent.parent / "tests" / "fixtures" / "doc-links" / "upstream" / "betterToc.qmd"
 
     expected_sha = args.expected_upstream_sha256
-    if expected_sha is None and args.inputs and args.inputs.is_file():
-        manifest = json.loads(args.inputs.read_text(encoding="utf-8"))
+    if expected_sha is None:
+        if not args.inputs or not args.inputs.is_file():
+            raise PatchError(f"Declared inputs manifest not found: {args.inputs}")
+        try:
+            manifest = json.loads(args.inputs.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            raise PatchError(f"Invalid JSON in {args.inputs}: {exc}") from exc
         expected_sha = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("sha256")
+        if not expected_sha:
+            raise PatchError(f"Declared inputs manifest missing pinned upstream betterToc.qmd sha256: {args.inputs}")
 
     if args.qmd is not None:
         qmd_paths = list(args.qmd)
+        applied_bt = [p for p in qmd_paths if p.name == "betterToc.qmd"]
+        if args.upstream_bettertoc is not None:
+            upstream_path = args.upstream_bettertoc
+        elif applied_bt:
+            upstream_path = applied_bt[0]
+        else:
+            upstream_path = None
     else:
+        upstream_path = args.upstream_bettertoc if args.upstream_bettertoc is not None else default_upstream
         qmd_paths = [
-            args.upstream_bettertoc,
+            upstream_path,
             plugin_root / "files" / "docLinks.qmd",
             plugin_root / "files" / "linkToDocumentFromSelection.qmd",
         ]
@@ -1626,10 +1688,11 @@ def main(argv: Iterable[str] | None = None) -> int:
         stock_qml_dir=args.stock_qml,
         hashtab_path=args.hashtab,
         qmd_paths=qmd_paths,
-        upstream_bettertoc=args.upstream_bettertoc,
+        upstream_bettertoc=upstream_path,
         expected_upstream_sha256=expected_sha,
         emit_dir=args.emit_dir,
         strict=not args.no_strict,
+        stock_checksums_path=None if args.allow_unpinned_stock else args.stock_checksums,
     )
     print(f"Verified {len(qmd_paths)} QMD patch(es) across {len(emitted)} QML file(s).")
     return 0
