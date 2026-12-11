@@ -80,6 +80,7 @@ Backups and install state are stored on the tablet under `/home/root/.local/shar
 
 - `backups/<timestamp>-<run_id>/` — verified pre-run backup (`manifest.json` + `files/`)
 - `state/baseline/` — immutable original pre-first-install baseline preserved across reinstalls
+- `state/installed.json` — verified hashes of the latest installed state, used by `uninstall.py` to detect post-install live edits
 - `state/staging/<run_id>/` — staged payloads verified before touching live files
 - `state/writer.lock/` and `state/transaction.json` — single-writer lock and crash-recovery state
 
@@ -136,17 +137,31 @@ If an install is interrupted or a remote reply is ambiguous, the installer stops
 
 ## Uninstall / restore
 
-To restore the most recent backup:
+To restore the verified original pre-first-install baseline (`state/baseline/`):
 
 ```bash
 python3 uninstall.py
 ```
 
-To restore a specific backup directory:
+Useful options:
 
 ```bash
-python3 uninstall.py --backup-dir /home/root/.local/share/remarkable-doc-links/backups/<timestamp>
+python3 uninstall.py --host remarkable
+python3 uninstall.py --transport ssh
+python3 uninstall.py --no-activate
+python3 uninstall.py --resume
+python3 uninstall.py --resume --retry-activate
+python3 uninstall.py --resume --break-stale-lock
+python3 uninstall.py --backup-dir /home/root/.local/share/remarkable-doc-links/backups/<timestamp>-<run_id>
 ```
+
+The uninstaller reuses the installer's single-transport selection, writer lock, and health checks (`bin/doctor --preflight` in the repo, or built-in doctor checks in a standalone release bundle):
+
+- Always restores from `state/baseline/manifest.json` by default and never scans `backups/` for the newest folder (unrelated manual backup folders are ignored and preserved)
+- Verifies the complete manifest, every backup file checksum, and every live target against the expected installed state before changing any live file; missing/corrupt backups or later live edits abort with zero live changes
+- Restores pre-existing files atomically, removes files that were originally absent, preserves notebooks, `links.rm`, `links-journal.conf`, manual customizations, unrelated plugins, shared extensions, and `backups/`, then restarts XOVI and verifies health before clearing `state/baseline/` and `state/installed.json`
+- Passing `--backup-dir` restores that verified backup directory without removing `state/baseline/`
+- If interrupted or run with `--no-activate`, re-run with `python3 uninstall.py --resume` (or `--resume --retry-activate` if activation stopped while `xochitl` stayed on its pre-start PID)
 
 ## Maintainer release assembly and offline patch verification
 
