@@ -519,10 +519,7 @@ AFFECT [[1224665461898798997]]
                 repeat: false
                 running: false
                 onTriggered: ~&6504254477&~.linkedNoteAdvanceCreate()
-            }
-
-            Component.onDestruction: {
-                linkedNoteStopOp();
+                Component.onDestruction: ~&6504254477&~.linkedNoteStopOp()
             }
 
             function linkClearCreateError() {
@@ -676,10 +673,9 @@ AFFECT [[1224665461898798997]]
                 if (String(meta.visibleName || "") !== op.tempTitle) return false;
                 var parent = String(meta.parent || "").trim().toLowerCase();
                 if (parent === "trash" || parent !== op.parentId) return false;
-                var rawTime = meta.createdTime !== undefined && meta.createdTime !== null && String(meta.createdTime).trim() !== ""
-                    ? meta.createdTime
-                    : meta.lastModified;
-                var ts = Number(rawTime);
+                var createdTs = Number(meta.createdTime);
+                var modifiedTs = Number(meta.lastModified);
+                var ts = (isFinite(createdTs) && createdTs > 0) ? createdTs : modifiedTs;
                 if (!isFinite(ts) || ts <= 0) return false;
                 return ts >= (op.startedAtMs - 60000) && ts <= (nowMs + 60000);
             }
@@ -708,7 +704,10 @@ AFFECT [[1224665461898798997]]
                     }
                     if (live.length > 0) {
                         live.sort(function (a, b) {
-                            if (a.hasIdx && b.hasIdx && a.idx !== b.idx) {
+                            if (a.hasIdx !== b.hasIdx) {
+                                return a.hasIdx ? -1 : 1;
+                            }
+                            if (a.hasIdx && a.idx !== b.idx) {
                                 return a.idx < b.idx ? -1 : 1;
                             }
                             return a.order - b.order;
