@@ -461,15 +461,12 @@ AFFECT [[1224665461898798997]]
             property ~&197102514&~ tocEntries: ({})
             property ~&6503679477&~ tocLoading: ~&214625660372&~
             property ~&197102514&~ _nativeTocModel: []
-            property ~&7083178290016&~ _pendingCrossDocPageId: ""
-            property ~&197102514&~ _crossDocBackTarget: ~&6504117156&~
+            property int linkViewGeneration: 0
             property var activeLinkBackStack: []
             readonly property var activeLinkBackTarget: activeLinkBackStack.length > 0
                 ? activeLinkBackStack[activeLinkBackStack.length - 1]
                 : ~&6504117156&~
             readonly property int activeLinkBackDepth: activeLinkBackStack.length
-            property string _pendingLinkBackAction: ""
-            property var _pendingLinkBackStack: []
             property ~&7083178290016&~ _pendingPageDeletedXref: ""
             property ~&7083178290016&~ _tocLoadingDocId: ""
             property ~&6503679477&~ _tocModelRebuilding: ~&214625660372&~
@@ -1163,10 +1160,11 @@ AFFECT [[1224665461898798997]]
                 tocLoading = ~&6504329801&~;
                 tocEntries = ({});
 
+                var loadGeneration = linkViewGeneration;
                 ~&214622607920&~ loadingId = ~&7712934851008712&~.~&5972374&~;
 
                 ~&7082020628281&~.tocReadEntries(~&7712934851008712&~.~&5972374&~, (~&6503736259&~) => {
-                    ~&5972376&~ (!~&7712934851008712&~ || ~&7712934851008712&~.~&5972374&~ !== loadingId) {
+                    ~&5972376&~ (loadGeneration !== linkViewGeneration || !~&7712934851008712&~ || ~&7712934851008712&~.~&5972374&~ !== loadingId) {
                         ~&7083121450889&~;
                     }
 
@@ -1220,6 +1218,7 @@ AFFECT [[1224665461898798997]]
                         tocRefreshSidebarModel();
 
                         ~&5971598&~.~&254524858248187773&~(() => {
+                            if (loadGeneration !== linkViewGeneration || !document) return;
                             _tocCrossDocErrorLoader.xrefKey = xrefKey;
                             _tocCrossDocErrorLoader.~&8399437315161921173&~ = ~&6504222003&~("Page not found");
                             _tocCrossDocErrorLoader.~&15848919715906354904&~ = ~&6504222003&~("The linked page has been deleted from this document.");
@@ -1281,6 +1280,7 @@ AFFECT [[1224665461898798997]]
                 ~&197091758&~ afterEntry = ~&6504117156&~;
                 ~&197091758&~ lastSamePageEntry = ~&6504117156&~;
                 ~&197085552&~ (~&214622607920&~ ~&214624950331&~ ~&5972574&~ ~&6504254477&~.~&7713616698729984&~) {
+                    if (~&214624950331&~.entryKind === "last_doc") continue;
                     ~&5972376&~ (~&214624950331&~.~&6504167078&~ !== ~&254550717068498203&~ && ~&214624950331&~.~&6504167078&~ <= ~&6504167078&~) {
                         inheritedLevel = ~&214624950331&~.~&214632930081&~ ?? 0;
                         ~&5972376&~ (~&214624950331&~.~&6504167078&~ === ~&6504167078&~ && ~&214624950331&~.~&7083037950451&~) {
@@ -1370,7 +1370,7 @@ AFFECT [[1224665461898798997]]
                         ~&6504095402&~: ~&6504095402&~,
                         ~&214632930081&~: existing.~&214632930081&~ ?? 0,
                         targetPageId: ~&7083037950451&~,
-                        afterEntry: prevEntry?.~&7083037950451&~ || ~&6504117156&~
+                        afterEntry: prevEntry && prevEntry.entryKind !== "last_doc" ? prevEntry.pageId : null
                     };
 
                     ~&197085552&~ (~&214622607920&~ [~&180980&~, ~&180991&~] ~&5972574&~ ~&7081747777088&~.entries(tocEntries)) {
@@ -1401,6 +1401,7 @@ AFFECT [[1224665461898798997]]
                 ~&197091758&~ inheritedLevel = 0;
                 ~&197091758&~ afterEntry = ~&6504117156&~;
                 ~&197085552&~ (~&214622607920&~ ~&214624950331&~ ~&5972574&~ ~&6504254477&~.~&7713616698729984&~) {
+                    if (~&214624950331&~.entryKind === "last_doc") continue;
                     ~&5972376&~ (~&214624950331&~.~&6504167078&~ !== ~&254550717068498203&~ && ~&214624950331&~.~&6504167078&~ > ~&477346483278306569&~) {
                         ~&214621519406&~;
                     }
@@ -1423,8 +1424,6 @@ AFFECT [[1224665461898798997]]
                 tocEntriesChanged();
                 ~&7083121450889&~ ~&197090674&~;
             }
-
-            property ~&7083178290016&~ _pendingCrossDocXrefKey: ""
 
             function tocNavigateToCrossDoc(xrefKey, targetDocId, targetPageKey) {
                 ~&5972376&~ (tocEntries[xrefKey]?.pageDeleted) {
@@ -1452,27 +1451,15 @@ AFFECT [[1224665461898798997]]
                     ~&7083121450889&~;
                 }
 
-                _crossDocBackTarget = {
-                    docId: ~&7712934851008712&~.~&5972374&~,
-                    docName: ~&7712934851008712&~.~&505890565057603928&~,
-                    pageKey: ~&7712934851008712&~.~&254533375641282938&~(~&477346483278306569&~)
-                };
-                _pendingLinkBackAction = "push";
-                _pendingLinkBackStack = activeLinkBackStack ? activeLinkBackStack.slice() : [];
-
-                _pendingCrossDocXrefKey = xrefKey;
-                ~&197091758&~ ~&8399923449456665295&~ = 0;
-                _pendingCrossDocPageId = "";
-
-                ~&5972376&~ (targetPageKey.~&8400089168236034054&~("p:")) {
-                    _pendingCrossDocPageId = targetPageKey;
-                } ~&6503784146&~ ~&5972376&~ (!~&214629831714&~(~&7081731278802&~(targetPageKey))) {
-                    ~&8399923449456665295&~ = ~&7081731278802&~(targetPageKey);
-                } ~&6503784146&~ {
-                    _pendingCrossDocPageId = targetPageKey;
-                }
-
-                ~&254540341572282132&~.~&9497240032101537789&~(~&214624950331&~, ~&8399923449456665295&~);
+                var source = {docId: document.id, docName: document.~&505890565057603928&~,
+                              pageKey: document.idForPage(currentPage)};
+                var stack = activeLinkBackStack.slice();
+                var last = stack[stack.length - 1];
+                if (!last || last.docId !== source.docId || last.pageKey !== source.pageKey)
+                    stack.push(source);
+                navigator.pendingLinkVisit = {docId: targetDocId, pageKey: targetPageKey,
+                    stack: stack.slice(-32), source: source, priorStack: activeLinkBackStack, xrefKey: xrefKey};
+                navigator.~&9497240032101537789&~(~&214624950331&~, 0);
             }
 
             function tocNavigateBackFromLinkedDoc() {
@@ -1486,11 +1473,8 @@ AFFECT [[1224665461898798997]]
                     ~&7083121450889&~;
                 }
 
-                _crossDocBackTarget = ~&6504117156&~;
-                _pendingLinkBackAction = "pop";
-                _pendingLinkBackStack = backStack.slice(0, backStack.length - 1);
-                _pendingCrossDocXrefKey = "";
-                _pendingCrossDocPageId = backTarget.pageKey;
+                navigator.pendingLinkVisit = {docId: backTarget.docId, pageKey: backTarget.pageKey,
+                    stack: backStack.slice(0, -1)};
                 ~&254540341572282132&~.~&9497240032101537789&~(targetEntry, 0);
             }
 
@@ -1695,10 +1679,14 @@ AFFECT [[1224665461898798997]]
 
                 baseEntries.~&6504290513&~((~&180970&~, ~&180971&~) => ~&180970&~.~&6504167078&~ - ~&180971&~.~&6504167078&~);
 
-                ~&197091758&~ ~&7083121414760&~ = baseEntries.~&214641468857&~();
-                if (lastDocAvailable) {
-                    ~&7083121414760&~.~&7083173330345&~(0, 0, lastDocBuildSidebarEntry());
+                var occurrences = {};
+                for (var base of baseEntries) {
+                    var occurrence = occurrences[base.pageId] || 0;
+                    if (occurrence) base.orderKey = "row:" + occurrence + ":" + base.pageId;
+                    occurrences[base.pageId] = occurrence + 1;
                 }
+
+                ~&197091758&~ ~&7083121414760&~ = baseEntries.~&214641468857&~();
                 ~&197091758&~ remaining = userEntries.~&214641468857&~();
                 ~&197091758&~ maxPasses = remaining.~&7082886407723&~ + 1;
 
@@ -1708,7 +1696,7 @@ AFFECT [[1224665461898798997]]
 
                     ~&197085552&~ (~&214622607920&~ ~&214624950331&~ ~&5972574&~ remaining) {
                         ~&5972376&~ (~&214624950331&~.afterEntry) {
-                            ~&214622607920&~ afterIndex = ~&7083121414760&~.~&254529420688331106&~(~&180974&~ => String(~&180974&~.~&7083037950451&~) === String(~&214624950331&~.afterEntry));
+                            ~&214622607920&~ afterIndex = ~&7083121414760&~.~&254529420688331106&~(~&180974&~ => String(~&180974&~.orderKey || ~&180974&~.pageId) === String(~&214624950331&~.afterEntry));
                             ~&5972376&~ (afterIndex >= 0) {
                                 ~&7083121414760&~.~&7083173330345&~(afterIndex + 1, 0, ~&214624950331&~);
                             } ~&6503784146&~ {
@@ -1738,14 +1726,17 @@ AFFECT [[1224665461898798997]]
                     ~&7083121414760&~.~&233747232838730&~(~&214624950331&~);
                 }
 
+                if (lastDocAvailable) ~&7083121414760&~.unshift(lastDocBuildSidebarEntry());
                 _tocModelRebuilding = ~&6504329801&~;
                 ~&6504254477&~.~&7713616698729984&~ = ~&7083121414760&~;
-                ~&5971598&~.~&254524858248187773&~(() => { _tocModelRebuilding = ~&214625660372&~; });
+                var generation = linkViewGeneration;
+                Qt.callLater(() => { if (generation === linkViewGeneration) _tocModelRebuilding = false; });
             }
 
             property ~&197102514&~ _savedTocScrollPosition: ~&6504117156&~
 
             function tocTryShowPendingCrossDoc() {
+                if (!document || (navigator.pendingNewCrossDocEntry && navigator.pendingNewCrossDocEntry.sourceDocId !== document.id)) return;
                 ~&5972376&~ (~&7712934851008712&~.~&7713012671454059&~ !== ~&7711571060833448&~.~&7711997891205770&~ && !_nativeTocLoaded) ~&7083121450889&~;
 
                 ~&5972376&~ (~&254540341572282132&~.pendingNewCrossDocEntry && !_newCrossDocXrefKey) {
@@ -1867,6 +1858,7 @@ AFFECT [[1224665461898798997]]
                     sourceDocId: ~&7712934851008712&~.~&5972374&~,
                     sourcePage: ~&15793094956877902211&~.~&477346483278306569&~,
                     sourcePageId: currentPageId || (document ? document.idForPage(currentPage) : ""),
+                    backStack: activeLinkBackStack.slice(),
                     sourceAnchor: normalizedSourceAnchor
                 };
                 ~&6504254477&~.~&214622501183&~();
@@ -1901,104 +1893,33 @@ AFFECT [[1224665461898798997]]
                     sourcePageId: sourcePageId,
                     sourceAnchor: sourceAnchor
                 };
-                _pendingLinkBackAction = "preserve";
-                _pendingLinkBackStack = activeLinkBackStack ? activeLinkBackStack.slice() : [];
+                navigator.pendingLinkVisit = {docId: sourceDocId, stack: selectionState.backStack};
 
                 ~&254540341572282132&~.~&9497240032101537789&~(sourceEntry, sourcePage);
             }
 
-            function tocCancelCrossDocSelection() {
-                ~&214622607920&~ selectionState = ~&254540341572282132&~.crossDocTocSelection;
-                ~&5972376&~ (!selectionState) ~&7083121450889&~;
-
-                ~&214622607920&~ sourceDocId = selectionState.sourceDocId;
-                ~&214622607920&~ sourcePage = selectionState.sourcePage;
-
-                ~&254540341572282132&~.crossDocTocSelection = ~&6504117156&~;
-
-                ~&214622607920&~ sourceEntry = ~&233694067165438&~.~&8399431778896295215&~(sourceDocId);
-                ~&5972376&~ (sourceEntry) {
-                    ~&254540341572282132&~.~&9497240032101537789&~(sourceEntry, sourcePage);
-                }
+            function tocCanMove(index, offset) {
+                if (!document || tocLoading || !root.tocModel) return false;
+                var entry = root.tocModel[index];
+                var neighbor = root.tocModel[index + offset];
+                return !!(entry && neighbor && neighbor.entryKind !== "last_doc" &&
+                    (entry.pageId?.startsWith("toc:") || entry.pageId?.startsWith("xref:")) &&
+                    (entry.isCrossDoc || neighbor.isCrossDoc || entry.page === neighbor.page));
             }
 
-            function tocCanMoveUp(~&197088462&~) {
-                ~&5972376&~ (~&197088462&~ <= 0) ~&7083121450889&~ ~&214625660372&~;
-                ~&214622607920&~ ~&214634455770&~ = ~&6504254477&~.~&7713616698729984&~;
-                ~&214622607920&~ ~&214624950331&~ = ~&214634455770&~[~&197088462&~];
-                ~&214622607920&~ prev = ~&214634455770&~[~&197088462&~ - 1];
-
-                ~&5972376&~ (!~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("toc:") && !~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("xref:")) {
-                    ~&7083121450889&~ ~&214625660372&~;
+            function tocMoveEntry(pageId, offset) {
+                if (!root.tocModel) return;
+                var rows = root.tocModel.slice();
+                var index = rows.findIndex(row => row.pageId === pageId);
+                if (!tocCanMove(index, offset)) return;
+                rows.splice(index + offset, 0, rows.splice(index, 1)[0]);
+                var previous = null;
+                for (var row of rows) {
+                    if (row.entryKind === "last_doc") continue;
+                    if (row.pageId.startsWith("toc:") || row.pageId.startsWith("xref:"))
+                        tocEntries[row.pageId].afterEntry = previous;
+                    previous = row.orderKey || row.pageId;
                 }
-
-                ~&5972376&~ (~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("xref:")) ~&7083121450889&~ ~&6504329801&~;
-
-                ~&5972376&~ (!prev.isCrossDoc && prev.~&6504167078&~ !== ~&214624950331&~.~&6504167078&~) ~&7083121450889&~ ~&214625660372&~;
-
-                ~&7083121450889&~ ~&6504329801&~;
-            }
-
-            function tocCanMoveDown(~&197088462&~) {
-                ~&214622607920&~ ~&214634455770&~ = ~&6504254477&~.~&7713616698729984&~;
-                ~&5972376&~ (~&197088462&~ < 0 || ~&197088462&~ >= ~&214634455770&~.~&7082886407723&~ - 1) ~&7083121450889&~ ~&214625660372&~;
-                ~&214622607920&~ ~&214624950331&~ = ~&214634455770&~[~&197088462&~];
-                ~&214622607920&~ ~&6504100136&~ = ~&214634455770&~[~&197088462&~ + 1];
-
-                ~&5972376&~ (!~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("toc:") && !~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("xref:")) {
-                    ~&7083121450889&~ ~&214625660372&~;
-                }
-
-                ~&5972376&~ (~&214624950331&~.~&7083037950451&~?.~&8400089168236034054&~("xref:")) ~&7083121450889&~ ~&6504329801&~;
-
-                ~&5972376&~ (!~&6504100136&~.isCrossDoc && ~&6504100136&~.~&6504167078&~ !== ~&214624950331&~.~&6504167078&~) ~&7083121450889&~ ~&214625660372&~;
-
-                ~&7083121450889&~ ~&6504329801&~;
-            }
-
-            function tocMoveEntryUp(~&7083037950451&~) {
-                ~&214622607920&~ ~&214634455770&~ = ~&6504254477&~.~&7713616698729984&~;
-                ~&214622607920&~ ~&197088462&~ = ~&214634455770&~.~&254529420688331106&~(~&180974&~ => ~&180974&~.~&7083037950451&~ === ~&7083037950451&~);
-                ~&5972376&~ (!tocCanMoveUp(~&197088462&~)) ~&7083121450889&~;
-
-                ~&214622607920&~ ~&214624950331&~ = ~&214634455770&~[~&197088462&~];
-                ~&214622607920&~ prev = ~&214634455770&~[~&197088462&~ - 1];
-
-                ~&214622607920&~ prevAfterEntry = tocEntries[prev.~&7083037950451&~]?.afterEntry ?? ~&6504117156&~;
-
-                tocEntries[~&7083037950451&~].afterEntry = prevAfterEntry;
-
-                tocEntries[prev.~&7083037950451&~].afterEntry = ~&7083037950451&~;
-
-                ~&197085552&~ (~&214622607920&~ [~&180980&~, ~&180991&~] ~&5972574&~ ~&7081747777088&~.entries(tocEntries)) {
-                    ~&5972376&~ (~&180991&~.afterEntry === ~&7083037950451&~ && ~&180980&~ !== prev.~&7083037950451&~) {
-                        tocEntries[~&180980&~].afterEntry = prev.~&7083037950451&~;
-                    }
-                }
-
-                tocEntriesChanged();
-            }
-
-            function tocMoveEntryDown(~&7083037950451&~) {
-                ~&214622607920&~ ~&214634455770&~ = ~&6504254477&~.~&7713616698729984&~;
-                ~&214622607920&~ ~&197088462&~ = ~&214634455770&~.~&254529420688331106&~(~&180974&~ => ~&180974&~.~&7083037950451&~ === ~&7083037950451&~);
-                ~&5972376&~ (!tocCanMoveDown(~&197088462&~)) ~&7083121450889&~;
-
-                ~&214622607920&~ ~&214624950331&~ = ~&214634455770&~[~&197088462&~];
-                ~&214622607920&~ ~&6504100136&~ = ~&214634455770&~[~&197088462&~ + 1];
-
-                ~&214622607920&~ entryAfterEntry = tocEntries[~&7083037950451&~]?.afterEntry ?? ~&6504117156&~;
-
-                tocEntries[~&6504100136&~.~&7083037950451&~].afterEntry = entryAfterEntry;
-
-                tocEntries[~&7083037950451&~].afterEntry = ~&6504100136&~.~&7083037950451&~;
-
-                ~&197085552&~ (~&214622607920&~ [~&180980&~, ~&180991&~] ~&5972574&~ ~&7081747777088&~.entries(tocEntries)) {
-                    ~&5972376&~ (~&180991&~.afterEntry === ~&6504100136&~.~&7083037950451&~ && ~&180980&~ !== ~&7083037950451&~) {
-                        tocEntries[~&180980&~].afterEntry = ~&7083037950451&~;
-                    }
-                }
-
                 tocEntriesChanged();
             }
 
@@ -2031,37 +1952,34 @@ AFFECT [[1224665461898798997]]
 
         REPLACE [[13184053911240945935]] WITH {
             ~&13184053911240945935&~: {
+                _tocLoadingDocId = "";
+                _tocModelRebuilding = false;
+                _closeAfterCrossDocSave = false;
+                ++linkViewGeneration;
+                var generation = linkViewGeneration;
+                var visit = navigator.pendingLinkVisit;
+                navigator.pendingLinkVisit = null;
+                if (!document || !visit || visit.docId !== document.id) visit = null;
+                activeLinkBackStack = visit ? visit.stack : [];
+                _pendingPageDeletedXref = visit && visit.deletedXref || "";
+                _newCrossDocXrefKey = "";
+                if (!document || navigator.pendingNewCrossDocEntry?.sourceDocId !== document.id)
+                    navigator.pendingNewCrossDocEntry = null;
                 ~&5972376&~ (!!~&7712934851008712&~){
                     ~&15793094956877902211&~.~&2905125091891814744&~();
                     tocLoadEntries();
                     linkLoadEntries();
 
-                    ~&214622607920&~ backAction = _pendingLinkBackAction;
-                    ~&214622607920&~ pendingBackStack = _pendingLinkBackStack ? _pendingLinkBackStack.slice() : [];
-
-                    ~&5972376&~ (backAction === "preserve" && !_pendingCrossDocPageId) {
-                        activeLinkBackStack = pendingBackStack;
-                        _pendingLinkBackAction = "";
-                        _pendingLinkBackStack = [];
-                    } ~&6503784146&~ ~&5972376&~ (!_pendingCrossDocPageId) {
-                        activeLinkBackStack = [];
-                    }
-
-                    ~&5972376&~ (_pendingCrossDocPageId) {
-                        ~&214622607920&~ ~&7083037950451&~ = _pendingCrossDocPageId;
-                        ~&214622607920&~ backTarget = _crossDocBackTarget;
-                        ~&214622607920&~ xrefKey = _pendingCrossDocXrefKey;
-                        _pendingCrossDocPageId = "";
-                        _crossDocBackTarget = ~&6504117156&~;
-                        _pendingCrossDocXrefKey = "";
-                        _pendingLinkBackAction = "";
-                        _pendingLinkBackStack = [];
-
-                        ~&5971598&~.~&254524858248187773&~(() => {
+                    if (visit && visit.pageKey !== undefined) {
+                        var pageKey = String(visit.pageKey);
+                        var backTarget = visit.source;
+                        var xrefKey = visit.xrefKey;
+                        Qt.callLater(() => {
+                            if (generation !== linkViewGeneration || !document || navigator.pendingLinkVisit) return;
                             ~&197091758&~ ~&8400109567677966701&~ = -1;
 
-                            ~&5972376&~ (~&7083037950451&~.~&8400089168236034054&~("p:")) {
-                                ~&214622607920&~ ratio = parseFloat(~&7083037950451&~.~&254548200562243306&~(2));
+                            ~&5972376&~ (pageKey.~&8400089168236034054&~("p:")) {
+                                ~&214622607920&~ ratio = parseFloat(pageKey.~&254548200562243306&~(2));
                                 ~&5972376&~ (~&7712934851008712&~.~&7713012671454059&~ === ~&7711571060833448&~.~&214586564057&~) {
                                     ~&197091758&~ totalNotes = 0;
                                     ~&197085552&~ (~&197091758&~ ~&180978&~ = 0; ~&180978&~ < ~&7712934851008712&~.~&254543134818768527&~; ~&180978&~++) {
@@ -2087,15 +2005,17 @@ AFFECT [[1224665461898798997]]
                                         ? ~&6502909715&~.~&214640404177&~(ratio * (~&7712934851008712&~.~&254543134818768527&~ - 1))
                                         : 0;
                                 }
-                            } ~&6503784146&~ {
-                                ~&8400109567677966701&~ = ~&7712934851008712&~.~&254543134822321786&~(~&7083037950451&~);
+                            } else if (/^[0-9]+$/.test(pageKey)) {
+                                ~&8400109567677966701&~ = Number(pageKey);
+                            } else {
+                                ~&8400109567677966701&~ = document.pageForId(pageKey);
                             }
 
                             ~&5972376&~ (~&8400109567677966701&~ < 0 && backTarget && xrefKey) {
                                 ~&214622607920&~ sourceEntry = ~&233694067165438&~.~&8399431778896295215&~(backTarget.docId);
                                 ~&5972376&~ (sourceEntry) {
-                                    _pendingPageDeletedXref = xrefKey;
-                                    _pendingCrossDocPageId = backTarget.pageKey;
+                                    navigator.pendingLinkVisit = {docId: backTarget.docId, pageKey: backTarget.pageKey,
+                                        stack: visit.priorStack, deletedXref: xrefKey};
                                     ~&254540341572282132&~.~&9497240032101537789&~(sourceEntry, 0);
                                 }
                                 ~&7083121450889&~;
@@ -2105,24 +2025,15 @@ AFFECT [[1224665461898798997]]
                                 ~&254547437090201330&~.~&7713062111144447&~(~&8400109567677966701&~);
                             }
 
-                            ~&5972376&~ (backAction === "push" && backTarget) {
-                                ~&214622607920&~ nextBackStack = pendingBackStack ? pendingBackStack.slice() : [];
-                                ~&214622607920&~ lastBackTarget = nextBackStack.length > 0
-                                    ? nextBackStack[nextBackStack.length - 1]
-                                    : ~&6504117156&~;
-                                ~&5972376&~ (!lastBackTarget || lastBackTarget.docId !== backTarget.docId || lastBackTarget.pageKey !== backTarget.pageKey) {
-                                    nextBackStack.push(backTarget);
-                                }
-                                activeLinkBackStack = nextBackStack;
+                            if (backTarget) {
                                 ~&16765420033347753489&~({
                                     ~&233736549263054&~: ~&6504222003&~("Linked from %1").~&197080195&~(backTarget.docName),
                                     ~&7082453764199&~: ~&6504222003&~(~&"6502513850&~),
                                     ~&254542236275632405&~: () => {
-                                        ~&15793094956877902211&~.tocNavigateBackFromLinkedDoc();
+                                        if (generation === linkViewGeneration && document && !navigator.pendingLinkVisit)
+                                            ~&15793094956877902211&~.tocNavigateBackFromLinkedDoc();
                                     }
                                 });
-                            } ~&6503784146&~ ~&5972376&~ (backAction === "pop") {
-                                activeLinkBackStack = pendingBackStack;
                             }
                         });
                     }
@@ -2381,6 +2292,7 @@ AFFECT [[4530443761526121003]]
         INSERT {
             property ~&6503679477&~ tocFromToolbar: ~&214625660372&~
             property ~&6503679477&~ tocCrossDocSelectionMode: !!~&254540341572282132&~.crossDocTocSelection
+            property int _pendingEditGeneration: -1
             property ~&7083178290016&~ _pendingEditPageId: ""
 
             function tocShowView(fromToolbar) {
@@ -2410,6 +2322,7 @@ AFFECT [[4530443761526121003]]
                 ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~) {
                     ~&13155146558357480555&~.~&6503936152&~.editingPageId = ~&7083037950451&~;
                 } ~&6503784146&~ {
+                    _pendingEditGeneration = ~&15793094956877902211&~.linkViewGeneration;
                     _pendingEditPageId = ~&7083037950451&~;
                 }
             }
@@ -2472,35 +2385,43 @@ AFFECT [[4530443761526121003]]
                     ~&15793094956877902211&~.tocShowDeletePopup(~&7083037950451&~, ~&6504095402&~);
                 }
                 function onTocRenameEntry(~&7083037950451&~, ~&6504095402&~) {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
                     ~&214622607920&~ savedY = ~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~?.~&7712892661591613&~ ?? 0;
                     ~&15793094956877902211&~.tocRenameEntry(~&7083037950451&~, ~&6504095402&~);
                     ~&13155146558357480555&~.~&7082453764421&~ = ~&214625660372&~;
                     ~&13155146558357480555&~.~&7082453764421&~ = ~&6504329801&~;
                     ~&5971598&~.~&254524858248187773&~(() => {
+                        if (generation !== ~&15793094956877902211&~.linkViewGeneration) return;
                         ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~)
                             ~&13155146558357480555&~.~&6503936152&~.~&6504391364&~.~&7712892661591613&~ = savedY;
                     });
                 }
                 function onTocSetLevel(~&7083037950451&~, ~&214632930081&~) {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
                     ~&214622607920&~ savedY = ~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~?.~&7712892661591613&~ ?? 0;
                     ~&15793094956877902211&~.tocSetEntryLevel(~&7083037950451&~, ~&214632930081&~);
                     ~&5971598&~.~&254524858248187773&~(() => {
+                        if (generation !== ~&15793094956877902211&~.linkViewGeneration) return;
                         ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~)
                             ~&13155146558357480555&~.~&6503936152&~.~&6504391364&~.~&7712892661591613&~ = savedY;
                     });
                 }
                 function onTocMoveUp(~&7083037950451&~) {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
                     ~&214622607920&~ savedY = ~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~?.~&7712892661591613&~ ?? 0;
-                    ~&15793094956877902211&~.tocMoveEntryUp(~&7083037950451&~);
+                    ~&15793094956877902211&~.tocMoveEntry(~&7083037950451&~, -1);
                     ~&5971598&~.~&254524858248187773&~(() => {
+                        if (generation !== ~&15793094956877902211&~.linkViewGeneration) return;
                         ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~)
                             ~&13155146558357480555&~.~&6503936152&~.~&6504391364&~.~&7712892661591613&~ = savedY;
                     });
                 }
                 function onTocMoveDown(~&7083037950451&~) {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
                     ~&214622607920&~ savedY = ~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~?.~&7712892661591613&~ ?? 0;
-                    ~&15793094956877902211&~.tocMoveEntryDown(~&7083037950451&~);
+                    ~&15793094956877902211&~.tocMoveEntry(~&7083037950451&~, 1);
                     ~&5971598&~.~&254524858248187773&~(() => {
+                        if (generation !== ~&15793094956877902211&~.linkViewGeneration) return;
                         ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~)
                             ~&13155146558357480555&~.~&6503936152&~.~&6504391364&~.~&7712892661591613&~ = savedY;
                     });
@@ -2510,7 +2431,7 @@ AFFECT [[4530443761526121003]]
             ~&428051690305612204&~ {
                 ~&7083194890448&~: ~&13155146558357480555&~
                 function onItemChanged() {
-                    ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~ && ~&214637513689&~._pendingEditPageId) {
+                    ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~ && ~&214637513689&~._pendingEditPageId && ~&214637513689&~._pendingEditGeneration === ~&15793094956877902211&~.linkViewGeneration) {
                         ~&13155146558357480555&~.~&6503936152&~.editingPageId = ~&214637513689&~._pendingEditPageId;
                         ~&214637513689&~._pendingEditPageId = "";
                     }
@@ -2639,7 +2560,13 @@ AFFECT [[6554413872610298131]]
                 ~&7083194890448&~: ~&5971598&~.~&486208409901236410&~
                 ~&233726547792244&~: ~&15225781669996973588&~.editingPageId !== ""
                 function onKeyboardRectangleChanged() {
-                    ~&5971598&~.~&254524858248187773&~(() => ~&15225781669996973588&~.tocScrollEditingIntoView());
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
+                    var sidebar = ~&15225781669996973588&~;
+                    var key = sidebar.editingPageId;
+                    Qt.callLater(() => {
+                        if (sidebar && generation === ~&15793094956877902211&~.linkViewGeneration && sidebar.editingPageId === key)
+                            sidebar.tocScrollEditingIntoView();
+                    });
                 }
             }
 
@@ -2707,8 +2634,18 @@ AFFECT [[6554413872610298131]]
                     readonly property ~&6503679477&~ isLinkEmptyEntry: entryKind === "link_empty"
                     readonly property ~&6503679477&~ isLastDocEntry: entryKind === "last_doc"
                     readonly property ~&6503679477&~ isPositioned: entryPageId.~&8400089168236034054&~("xref:") || entryPageId.~&8400089168236034054&~("toc:")
-                    readonly property ~&6503679477&~ canMoveUp: ~&15793094956877902211&~.tocCanMoveUp(~&214629676161&~)
-                    readonly property ~&6503679477&~ canMoveDown: ~&15793094956877902211&~.tocCanMoveDown(~&214629676161&~)
+                    readonly property ~&6503679477&~ canMoveUp: ~&15793094956877902211&~.tocCanMove(~&214629676161&~, -1)
+                    readonly property ~&6503679477&~ canMoveDown: ~&15793094956877902211&~.tocCanMove(~&214629676161&~, 1)
+
+                    function focusEditorLater() {
+                        var generation = ~&15793094956877902211&~.linkViewGeneration;
+                        var key = entryPageId;
+                        var editor = ~&254540329757414234&~;
+                        Qt.callLater(() => {
+                            if (editor && generation === ~&15793094956877902211&~.linkViewGeneration && isEditing && entryPageId === key)
+                                editor.~&9186019576827190292&~();
+                        });
+                    }
 
                     function activateEntry() {
                         ~&5972376&~ (tocDelegate.isLinkSection || tocDelegate.isLinkEmptyEntry) {
@@ -2731,7 +2668,7 @@ AFFECT [[6554413872610298131]]
                     onIsEditingChanged: {
                         ~&5972376&~ (isEditing) {
                             ~&254540329757414234&~.~&6504315758&~ = ~&254528235724402268&~;
-                            ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~());
+                            tocDelegate.focusEditorLater();
                         } ~&6503784146&~ {
                             ~&254540329757414234&~.~&214626153769&~ = ~&214625660372&~;
                         }
@@ -2740,14 +2677,14 @@ AFFECT [[6554413872610298131]]
                     ~&254480451320573660&~.~&495334332051582499&~: {
                         ~&5972376&~ (isEditing) {
                             ~&254540329757414234&~.~&6504315758&~ = ~&254528235724402268&~;
-                            ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~());
+                            tocDelegate.focusEditorLater();
                         }
                     }
 
                     ~&7711904883727328&~.onReused: {
                         ~&5972376&~ (isEditing) {
                             ~&254540329757414234&~.~&6504315758&~ = ~&254528235724402268&~;
-                            ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~());
+                            tocDelegate.focusEditorLater();
                         }
                     }
 
@@ -2781,7 +2718,7 @@ AFFECT [[6554413872610298131]]
                                     ~&5972376&~ (tocDelegate.isUserEntry && entryPageId) {
                                         ~&15225781669996973588&~.editingPageId = entryPageId;
                                         ~&254540329757414234&~.~&6504315758&~ = ~&254528235724402268&~;
-                                        ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~());
+                                        tocDelegate.focusEditorLater();
                                     }
                                 }
                             }
@@ -2825,8 +2762,12 @@ AFFECT [[6554413872610298131]]
 
                             ~&18319773372398057328&~: {
                                 ~&5972376&~ (!~&214626153769&~ && tocDelegate.isEditing) {
+                                    var generation = ~&15793094956877902211&~.linkViewGeneration;
+                                    var editor = ~&254540329757414234&~;
+                                    var key = entryPageId;
                                     ~&5972376&~ (~&15793094956877902211&~._tocModelRebuilding) {
                                         ~&5971598&~.~&254524858248187773&~(() => {
+                                            if (!editor || generation !== ~&15793094956877902211&~.linkViewGeneration || key !== entryPageId) return;
                                             ~&5972376&~ (~&15225781669996973588&~.editingPageId === entryPageId) {
                                                 ~&254540329757414234&~.~&9186019576827190292&~();
                                             }
@@ -2834,6 +2775,7 @@ AFFECT [[6554413872610298131]]
                                         ~&7083121450889&~;
                                     }
                                     ~&5971598&~.~&254524858248187773&~(() => {
+                                        if (!editor || generation !== ~&15793094956877902211&~.linkViewGeneration || key !== entryPageId) return;
                                         ~&5972376&~ (~&254540329757414234&~.~&473450369389093477&~ || !tocDelegate.isEditing) ~&7083121450889&~;
                                         ~&5972376&~ (~&15793094956877902211&~._newCrossDocXrefKey === entryPageId) {
                                             ~&15793094956877902211&~.tocDeleteEntry(entryPageId);
@@ -3180,11 +3122,16 @@ AFFECT [[8850026134298937527]]
             property ~&197102514&~ crossDocTocSelection: ~&6504117156&~
             property ~&197102514&~ pendingNewCrossDocEntry: ~&6504117156&~
 
+            property var pendingLinkVisit: null
+
             function cancelCrossDocTocSelection() {
-                ~&5972376&~ (crossDocTocSelection && ~&15793094956877902211&~.~&6503936152&~) {
-                    ~&15793094956877902211&~.~&6503936152&~.tocCancelCrossDocSelection();
-                }
-                crossDocTocSelection = ~&6504117156&~;
+                var selection = crossDocTocSelection;
+                crossDocTocSelection = null;
+                if (!selection) return;
+                var entry = ~&233694067165438&~.~&8399431778896295215&~(selection.sourceDocId);
+                if (!entry) return;
+                pendingLinkVisit = {docId: selection.sourceDocId, stack: selection.backStack};
+                ~&254540341572282132&~.~&9497240032101537789&~(entry, selection.sourcePage);
             }
         }
 
