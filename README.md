@@ -112,6 +112,7 @@ python3 install.py --no-activate
 python3 install.py --resume
 python3 install.py --resume --retry-activate
 python3 install.py --rollback
+python3 install.py --rollback --break-stale-lock
 python3 install.py --upstream-bettertoc /path/to/upstream/betterToc.qmd
 python3 install.py --recognize-legacy-sha256 remarkable-xovi-native.so=<sha256>
 ```
@@ -125,11 +126,11 @@ Installer expectations:
 
 The installer runs a staged, single-writer transaction:
 
-1. **Preflight** (read-only): selects one transport (`tailscale-ssh` or `ssh`) before any mutation, runs pre-install health checks (`bin/doctor --preflight` when present), verifies firmware, architecture, free space, active `xochitl` PID, absence of unsafe QMDs (`openDocumentListener.qmd`, `floating.qmd`), `betterToc.qmd`, legacy file hashes, and existing `state/baseline` integrity
+1. **Preflight** (read-only): selects one transport (`tailscale-ssh` or `ssh`) before any mutation, runs pre-install doctor checks (`bin/doctor --preflight` in the repo, or built-in doctor checks in a standalone release bundle), verifies firmware, architecture, free space, active `xochitl` PID, absence of unsafe QMDs (`openDocumentListener.qmd`, `floating.qmd`), `betterToc.qmd`, legacy file hashes, and existing `state/baseline` integrity
 2. **Stage**: transfers payloads to `state/staging/<run_id>/` and verifies every `sha256sum`
 3. **Back up**: saves and verifies all touched targets into `backups/<timestamp>-<run_id>/`, creating immutable `state/baseline/` atomically on first install and preserving it across reinstalls
 4. **Apply**: copies verified staged files to temp paths in each target directory, atomically renames them into place, removes recognized legacy files, and verifies live hashes (stopping here with `--no-activate`)
-5. **Activate**: re-checks unsafe QMDs right before `/home/root/xovi/start`, verifies a new active `xochitl` PID with XOVI injected and `/run/xovi-mb`, runs post-install `bin/doctor`, and releases the lock
+5. **Activate**: re-verifies preflight health, live applied files, `betterToc.qmd`, and unsafe QMDs right before `/home/root/xovi/start`, verifies a new active `xochitl` PID with XOVI injected and `/run/xovi-mb` when broker is installed, runs post-install doctor (`bin/doctor` or built-in), and releases the lock
 
 If an install is interrupted or a remote reply is ambiguous, the installer stops without replaying writes or restarts. Run `python3 install.py --resume` to inspect verified tablet state and finish without replaying completed steps, or `python3 install.py --rollback` to restore pre-run files from the verified backup. If activation stopped while `xochitl` stayed on its pre-start PID, `--resume` refuses a blind restart until you explicitly pass `--resume --retry-activate` (or `--rollback`).
 

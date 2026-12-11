@@ -20,6 +20,7 @@ STATE_ROOT = "/home/root/.local/share/remarkable-doc-links"
 BACKUP_ROOT = f"{STATE_ROOT}/backups"
 STATE_DIR = f"{STATE_ROOT}/state"
 LOCK_DIR = f"{STATE_DIR}/writer.lock"
+RECOVERY_LOCK_DIR = f"{STATE_DIR}/recovery.lock"
 BASELINE_DIR = f"{STATE_DIR}/baseline"
 STAGING_ROOT = f"{STATE_DIR}/staging"
 TRANSACTION_PATH = f"{STATE_DIR}/transaction.json"
@@ -368,7 +369,7 @@ class RemoteSession:
     def run_mutating(self, command: str, *, timeout: int | None = None) -> str:
         eff_timeout = self.timeout if timeout is None else timeout
         marker = f"__DOCLINKS_OK__:{secrets.token_hex(12)}"
-        wrapped = f"(set -e\n{command}\n) && printf '\\n{marker}\\n'"
+        wrapped = f"set -e\n{command}\nprintf '\\n{marker}\\n'"
         argv = self._argv(remote_shell(wrapped))
         try:
             completed = subprocess.run(
@@ -474,7 +475,7 @@ class RemoteSession:
 
     def exists(self, remote_path: str) -> bool:
         res = self.run(
-            f"if [ -e {shlex.quote(remote_path)} ]; then printf '__EXISTS__=yes\\n'; else printf '__EXISTS__=no\\n'; fi"
+            f"if [ -e {shlex.quote(remote_path)} ] || [ -L {shlex.quote(remote_path)} ]; then printf '__EXISTS__=yes\\n'; else printf '__EXISTS__=no\\n'; fi"
         )
         out = res.stdout.strip()
         if out == "__EXISTS__=yes":
@@ -709,7 +710,13 @@ def backup_entry_path(backup_dir: str, backup_name: str) -> str:
     return f"{backup_dir}/files/{backup_name}"
 
 
-def verify_backup_dir(session: RemoteSession, backup_dir: str) -> dict[str, Any]:
+def verify_backup_dir(
+    session: RemoteSession,
+    backup_dir: str,
+    *,
+    required_paths: set[str] | frozenset[str] | None = None,
+    expected_entries: dict[str, tuple[bool, str | None]] | None = None,
+) -> dict[str, Any]:
     manifest_path = f"{backup_dir}/manifest.json"
     try:
         raw = session.read_text(manifest_path)
@@ -729,9 +736,10 @@ def verify_backup_dir(session: RemoteSession, backup_dir: str) -> dict[str, Any]
         )
 
     files = manifest.get("files")
-    if not isinstance(files, list):
-        raise PreflightError(f"Backup manifest at {manifest_path} is missing a valid files list")
+    if not isinstance(files, list) or not files:
+        raise PreflightError(f"Backup manifest at {manifest_path} is missing a non-empty files list")
 
+    by_remote_path: dict[str, tuple[bool, str | None]] = {}
     for entry in files:
         if not isinstance(entry, dict):
             raise PreflightError(f"Backup manifest at {manifest_path} contains a non-object entry")
@@ -740,6 +748,8 @@ def verify_backup_dir(session: RemoteSession, backup_dir: str) -> dict[str, Any]
         existed = entry.get("existed")
         if not isinstance(remote_path, str) or not remote_path:
             raise PreflightError(f"Backup manifest entry missing remote_path in {manifest_path}")
+        if remote_path in by_remote_path:
+            raise PreflightError(f"Backup manifest contains duplicate remote_path {remote_path} in {manifest_path}")
         if not isinstance(backup_name, str) or not backup_name:
             raise PreflightError(f"Backup manifest entry missing backup_name in {manifest_path}")
         if not isinstance(existed, bool):
@@ -758,29 +768,105 @@ def verify_backup_dir(session: RemoteSession, backup_dir: str) -> dict[str, Any]
                 raise PreflightError(
                     f"Backup file checksum mismatch at {bpath}: got {actual_sha}, expected {expected_sha}"
                 )
+            by_remote_path[remote_path] = (True, expected_sha)
+        else:
+            by_remote_path[remote_path] = (False, None)
+
+    if required_paths is not None:
+        missing = sorted(p for p in required_paths if p not in by_remote_path)
+        if missing:
+            raise PreflightError(
+                f"Backup manifest at {manifest_path} is incomplete; missing target(s): {', '.join(missing)}"
+            )
+
+    if expected_entries is not None:
+        for remote_path, (want_existed, want_sha) in sorted(expected_entries.items()):
+            if remote_path not in by_remote_path:
+                raise PreflightError(
+                    f"Backup manifest at {manifest_path} is incomplete; missing target {remote_path}"
+                )
+            got_existed, got_sha = by_remote_path[remote_path]
+            if got_existed != want_existed or got_sha != want_sha:
+                raise PreflightError(
+                    f"Backup manifest entry mismatch for {remote_path} in {manifest_path}: "
+                    f"got existed={got_existed} sha256={got_sha}, expected existed={want_existed} sha256={want_sha}"
+                )
 
     return manifest
+
+
+def run_builtin_doctor(
+    session: RemoteSession,
+    inventory: ReleaseInventory,
+    *,
+    preflight: bool,
+    local_payloads: dict[str, LocalPayload] | None = None,
+) -> TabletHealth:
+    error_cls = PreflightError if preflight else ActivationError
+    phase = "pre-install preflight" if preflight else "post-install"
+    health = inspect_tablet_health(session, inventory)
+    failures: list[str] = []
+
+    if health.firmware not in inventory.supported_firmwares:
+        failures.append(
+            f"firmware {health.firmware} unsupported (expected {', '.join(inventory.supported_firmwares)})"
+        )
+    if health.architecture not in inventory.supported_architectures:
+        failures.append(
+            f"architecture {health.architecture} unsupported (expected {', '.join(inventory.supported_architectures)})"
+        )
+    if health.rootfs_use_pct >= 95:
+        failures.append(f"rootfs {health.rootfs_use_pct}% full")
+    if health.home_use_pct >= 95:
+        failures.append(f"/home/root {health.home_use_pct}% full")
+    if not health.xochitl_active or health.xochitl_pid <= 0:
+        failures.append(f"xochitl not active with valid PID (active={health.xochitl_active}, pid={health.xochitl_pid})")
+    if health.unsafe_qmds_present:
+        failures.append(f"unsafe QMD(s) live: {', '.join(health.unsafe_qmds_present)}")
+    if health.xovi_state == "unreadable":
+        failures.append("XOVI state unreadable")
+    elif not preflight and health.xovi_state != "injected":
+        failures.append(f"XOVI not injected ({health.xovi_state})")
+    if health.xovi_state == "injected" and health.broker_present and not health.xovi_mb_pipe:
+        failures.append("/run/xovi-mb is not a pipe")
+
+    if not preflight:
+        bt_sha = session.sha256_file(REMOTE_BETTERTOC)
+        if bt_sha != inventory.pinned_bettertoc["sha256"]:
+            failures.append(
+                f"betterToc.qmd sha256 mismatch (got {bt_sha}, expected {inventory.pinned_bettertoc['sha256']})"
+            )
+        payloads = local_payloads if local_payloads is not None else inventory.verify_local_bundle()
+        for name, payload in payloads.items():
+            have_sha = session.sha256_file(payload.remote_path)
+            if have_sha != payload.sha256:
+                failures.append(f"{name} sha256 mismatch on tablet (got {have_sha}, expected {payload.sha256})")
+
+    if failures:
+        raise error_cls(f"{phase} built-in doctor check failed: " + "; ".join(failures))
+    return health
 
 
 def run_doctor(
     doctor_cmd: Path | None,
     *,
-    host: str,
-    user: str,
-    transport: str,
+    session: RemoteSession,
+    inventory: ReleaseInventory,
     preflight: bool,
+    local_payloads: dict[str, LocalPayload] | None = None,
 ) -> None:
     if doctor_cmd is None:
+        run_builtin_doctor(session, inventory, preflight=preflight, local_payloads=local_payloads)
         return
     error_cls = PreflightError if preflight else ActivationError
     if not doctor_cmd.is_file():
         raise error_cls(f"Doctor script not found: {doctor_cmd}")
 
-    target = remote_target(host, user)
+    target = remote_target(session.host, session.user)
     argv = [str(doctor_cmd)]
     if preflight:
         argv.append("--preflight")
-    argv.extend(["--transport", transport, target])
+    argv.extend(["--transport", session.transport, target])
 
     try:
         completed = subprocess.run(
