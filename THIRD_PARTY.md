@@ -36,5 +36,6 @@ That broker binary is not stored in this source tree; it is fetched during insta
 **Create linked note** talks to `rm-librarian` over `xovi-message-broker`.
 
 - Upstream project: <https://github.com/rmitchellscott/rm-librarian>
+- Verified Paper Pro `3.26.0.68` target: `v0.3.1` (`v0.4.1` is incompatible with `3.26`)
 
 `rm-librarian` is not bundled in this repository and is installed separately on the tablet.

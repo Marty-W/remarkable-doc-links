@@ -522,6 +522,14 @@ AFFECT [[1224665461898798997]]
                 Component.onDestruction: ~&6504254477&~.linkedNoteStopOp()
             }
 
+            Timer {
+                id: linkedNoteCreateDeadlineTimer
+                interval: ~&6504254477&~.linkedNoteCreateTimeoutMs
+                repeat: false
+                running: false
+                onTriggered: ~&6504254477&~.linkedNoteHandleDeadline()
+            }
+
             function linkClearCreateError() {
                 linkCreateError = "";
             }
@@ -587,11 +595,15 @@ AFFECT [[1224665461898798997]]
                         message: "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
                     };
                 }
-                var signals = ["lookupEntry", "createNotebook", "renameEntry"];
-                for (var i = 0; i < signals.length; ++i) {
+                var checks = [
+                    { signal: "lookupEntry", expected: "ERROR: empty input" },
+                    { signal: "createNotebook", expected: "ERROR: name is empty" },
+                    { signal: "renameEntry", expected: "ERROR: expected: nameOrId,newName" }
+                ];
+                for (var i = 0; i < checks.length; ++i) {
                     var reply = "";
                     try {
-                        reply = String(broker.sendSimpleSignal(signals[i], "") || "").trim();
+                        reply = String(broker.sendSimpleSignal(checks[i].signal, "") || "").trim();
                     } catch (error) {
                         return {
                             ok: false,
@@ -613,11 +625,11 @@ AFFECT [[1224665461898798997]]
                             message: "rm-librarian is not initialized or is incompatible with this firmware."
                         };
                     }
-                    if (reply.indexOf("ERROR:") !== 0) {
+                    if (reply !== checks[i].expected) {
                         return {
                             ok: false,
                             reason: "librarian-incompatible",
-                            message: "rm-librarian responded unexpectedly and may be incompatible with this firmware."
+                            message: "rm-librarian responded unexpectedly to " + checks[i].signal + " (" + reply + ") and may be incompatible with this firmware."
                         };
                     }
                 }
@@ -671,7 +683,8 @@ AFFECT [[1224665461898798997]]
                 if (!op.targetDocId || op.targetDocId === op.sourceDocId) return false;
                 if (meta.type !== "DocumentType" || !!meta.deleted) return false;
                 if (String(meta.visibleName || "") !== op.tempTitle) return false;
-                var parent = String(meta.parent || "").trim().toLowerCase();
+                if (typeof meta.parent !== "string") return false;
+                var parent = meta.parent.trim().toLowerCase();
                 if (parent === "trash" || parent !== op.parentId) return false;
                 var createdTs = Number(meta.createdTime);
                 var modifiedTs = Number(meta.lastModified);
@@ -684,14 +697,15 @@ AFFECT [[1224665461898798997]]
                 if (!meta || typeof meta !== "object" || Array.isArray(meta) || !op) return false;
                 if (meta.type !== "DocumentType" || !!meta.deleted) return false;
                 if (String(meta.visibleName || "") !== op.finalTitle) return false;
-                var parent = String(meta.parent || "").trim().toLowerCase();
+                if (typeof meta.parent !== "string") return false;
+                var parent = meta.parent.trim().toLowerCase();
                 return parent !== "trash" && parent === op.parentId;
             }
 
             function linkedNoteExtractFirstPageId(content) {
                 if (!content || typeof content !== "object" || Array.isArray(content)) return "";
-                var cPages = content.cPages && Array.isArray(content.cPages.pages) ? content.cPages.pages : null;
-                if (cPages && cPages.length > 0) {
+                if (content.cPages && typeof content.cPages === "object" && !Array.isArray(content.cPages)) {
+                    var cPages = Array.isArray(content.cPages.pages) ? content.cPages.pages : [];
                     var live = [];
                     for (var i = 0; i < cPages.length; ++i) {
                         var page = cPages[i];
@@ -714,6 +728,7 @@ AFFECT [[1224665461898798997]]
                         });
                         return live[0].id;
                     }
+                    return "";
                 }
                 var legacy = Array.isArray(content.pages) ? content.pages : null;
                 if (legacy) {
@@ -753,6 +768,26 @@ AFFECT [[1224665461898798997]]
             function linkedNoteStopOp() {
                 _linkedNoteCreateOp = null;
                 linkedNoteCreateTimer.stop();
+                linkedNoteCreateDeadlineTimer.stop();
+            }
+
+            function linkedNoteArmDeadline(op) {
+                if (!linkedNoteIsOpCurrent(op)) return;
+                linkedNoteCreateDeadlineTimer.interval = Math.max(1, op.deadlineMs - Date.now());
+                linkedNoteCreateDeadlineTimer.restart();
+            }
+
+            function linkedNoteHandleDeadline() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkedNoteCreateDeadlineTimer.stop();
+                    return;
+                }
+                if (!linkedNoteIsOpCurrent(op)) {
+                    linkedNoteCancelOnDocumentChange();
+                    return;
+                }
+                linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
             }
 
             function linkedNoteFailOp(op, reason, message) {
@@ -763,11 +798,18 @@ AFFECT [[1224665461898798997]]
 
             function linkedNoteSchedulePoll(op) {
                 if (!linkedNoteIsOpCurrent(op)) return;
+                if (Date.now() > op.deadlineMs || op.attempts >= linkedNoteMaxPhaseAttempts) {
+                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                    return;
+                }
                 linkedNoteCreateTimer.interval = linkedNotePollIntervalMs;
                 linkedNoteCreateTimer.start();
             }
 
             function linkedNoteTimeoutMessage(op) {
+                if (op.phase === "reading_parent") {
+                    return "Timed out reading this notebook's folder metadata. No linked note was created.";
+                }
                 if (op.phase === "looking_up") {
                     return "Timed out waiting for rm-librarian to create \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked.";
                 }
@@ -809,7 +851,14 @@ AFFECT [[1224665461898798997]]
                     finalTitle,
                     op.sourcePage
                 );
-                linkAddEntryFromPending(pendingEntry, xrefKey);
+                var linkKey = linkAddEntryFromPending(pendingEntry, xrefKey);
+                if (!linkKey) {
+                    if (xrefKey && typeof tocDeleteEntry === "function") {
+                        tocDeleteEntry(xrefKey);
+                    }
+                    linkedNoteFailOp(op, "link-save-failed", "Created \"" + finalTitle + "\" but could not save the source link. The notebook was left unlinked.");
+                    return;
+                }
                 linkedNoteStopOp();
                 linkClearCreateError();
                 tocNavigateToCrossDoc(xrefKey, targetDocId, targetPageKey);
@@ -844,7 +893,7 @@ AFFECT [[1224665461898798997]]
                     try {
                         lookupReply = String(broker.sendSimpleSignal("lookupEntry", op.tempTitle) || "");
                     } catch (error) {
-                        linkedNoteFailOp(op, "lookup-error", "rm-librarian failed while looking up \"" + op.tempTitle + "\". No link was created.");
+                        linkedNoteFailOp(op, "lookup-error", "rm-librarian failed while looking up \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked.");
                         return;
                     }
                     console.log("doc-links createLinkedNotebook lookup",
@@ -866,7 +915,7 @@ AFFECT [[1224665461898798997]]
                         linkedNoteFailOp(op, parsed.reason, "Multiple notebooks matched temporary title \"" + op.tempTitle + "\". Neither was renamed or linked.");
                         return;
                     }
-                    linkedNoteFailOp(op, parsed.reason, "rm-librarian lookup failed (" + (parsed.detail || parsed.reason) + "). No link was created.");
+                    linkedNoteFailOp(op, parsed.reason, "rm-librarian lookup failed for \"" + op.tempTitle + "\" (" + (parsed.detail || parsed.reason) + "). If it appears in your library, it was left unlinked.");
                     return;
                 }
 
@@ -876,6 +925,10 @@ AFFECT [[1224665461898798997]]
                     linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
                         if (!linkedNoteIsOpCurrent(op)) return;
                         op.waitingAsync = false;
+                        if (Date.now() > op.deadlineMs) {
+                            linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                            return;
+                        }
                         if (!meta) {
                             linkedNoteSchedulePoll(op);
                             return;
@@ -911,45 +964,49 @@ AFFECT [[1224665461898798997]]
                 if (op.phase === "verifying_final") {
                     op.attempts += 1;
                     op.waitingAsync = true;
-                    var readFirstPage = function () {
-                        linkedNoteReadJsonObjectAsync(linkedNoteContentPath(op.targetDocId), function (content) {
-                            if (!linkedNoteIsOpCurrent(op)) return;
+                    linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
+                        if (!linkedNoteIsOpCurrent(op)) return;
+                        if (Date.now() > op.deadlineMs) {
                             op.waitingAsync = false;
-                            var pageId = linkedNoteExtractFirstPageId(content);
-                            if (!pageId) {
-                                linkedNoteSchedulePoll(op);
-                                return;
-                            }
-                            op.targetPageKey = pageId;
-                            linkedNoteFinalizeCreatedNotebook(op, pageId);
-                        });
-                    };
-                    if (!op.renameConfirmed) {
-                        linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
-                            if (!linkedNoteIsOpCurrent(op)) return;
-                            if (meta && linkedNoteVerifyFinalMetadata(meta, op)) {
+                            linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                            return;
+                        }
+                        if (meta && linkedNoteVerifyFinalMetadata(meta, op)) {
+                            if (!op.renameConfirmed) {
                                 op.renameConfirmed = true;
                                 op.attempts = 0;
-                                readFirstPage();
-                                return;
                             }
-                            op.waitingAsync = false;
-                            if (!meta) {
-                                linkedNoteSchedulePoll(op);
-                                return;
-                            }
-                            var parent = String(meta.parent || "").trim().toLowerCase();
-                            if (meta.type === "DocumentType" && !meta.deleted
-                                    && parent !== "trash" && parent === op.parentId
-                                    && String(meta.visibleName || "") === op.tempTitle) {
-                                linkedNoteSchedulePoll(op);
-                                return;
-                            }
-                            linkedNoteFailOp(op, "verify-final-mismatch", "Renamed notebook metadata did not match \"" + op.finalTitle + "\". No link was created.");
-                        });
-                        return;
-                    }
-                    readFirstPage();
+                            linkedNoteReadJsonObjectAsync(linkedNoteContentPath(op.targetDocId), function (content) {
+                                if (!linkedNoteIsOpCurrent(op)) return;
+                                op.waitingAsync = false;
+                                if (Date.now() > op.deadlineMs) {
+                                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                                    return;
+                                }
+                                var pageId = linkedNoteExtractFirstPageId(content);
+                                if (!pageId) {
+                                    linkedNoteSchedulePoll(op);
+                                    return;
+                                }
+                                op.targetPageKey = pageId;
+                                linkedNoteFinalizeCreatedNotebook(op, pageId);
+                            });
+                            return;
+                        }
+                        op.waitingAsync = false;
+                        if (!meta) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        var parent = typeof meta.parent === "string" ? meta.parent.trim().toLowerCase() : null;
+                        if (!op.renameConfirmed && meta.type === "DocumentType" && !meta.deleted
+                                && parent !== null && parent !== "trash" && parent === op.parentId
+                                && String(meta.visibleName || "") === op.tempTitle) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        linkedNoteFailOp(op, "verify-final-mismatch", "Renamed notebook metadata did not match \"" + op.finalTitle + "\". No link was created.");
+                    });
                     return;
                 }
             }
@@ -2061,6 +2118,16 @@ AFFECT [[1224665461898798997]]
 
                 linkClearCreateError();
 
+                var normalizedAnchor = linkNormalizeAnchor(sourceAnchor);
+                var sourcePageId = String(currentPageId || (document && document.idForPage ? document.idForPage(currentPage) : "") || "");
+                if (!normalizedAnchor || !sourcePageId) {
+                    linkedNoteReportError(
+                        "missing-source-context",
+                        "Could not capture the selected ink or current page. No linked note was created."
+                    );
+                    return;
+                }
+
                 if (linkGetState(sourceDocId).status === "error") {
                     linkedNoteReportError(
                         "storage-error",
@@ -2092,8 +2159,8 @@ AFFECT [[1224665461898798997]]
                     sourceDocId: sourceDocId,
                     sourceViewGeneration: linkViewGeneration,
                     sourcePage: currentPage,
-                    sourcePageId: currentPageId || (document ? document.idForPage(currentPage) : ""),
-                    sourceAnchor: linkNormalizeAnchor(sourceAnchor),
+                    sourcePageId: sourcePageId,
+                    sourceAnchor: normalizedAnchor,
                     parentId: "",
                     tempTitle: "",
                     finalTitle: "Linked note",
@@ -2108,11 +2175,16 @@ AFFECT [[1224665461898798997]]
                     waitingAsync: true
                 };
                 _linkedNoteCreateOp = op;
+                linkedNoteArmDeadline(op);
 
                 linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.sourceDocId), function (meta) {
                     if (!linkedNoteIsOpCurrent(op)) return;
                     op.waitingAsync = false;
-                    if (!meta) {
+                    if (Date.now() > op.deadlineMs) {
+                        linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                        return;
+                    }
+                    if (!meta || typeof meta.parent !== "string") {
                         linkedNoteFailOp(
                             op,
                             "source-metadata-unreadable",
@@ -2120,7 +2192,7 @@ AFFECT [[1224665461898798997]]
                         );
                         return;
                     }
-                    var rawParent = String(meta.parent === null || meta.parent === undefined ? "" : meta.parent).trim();
+                    var rawParent = meta.parent.trim();
                     var parentLower = rawParent.toLowerCase();
                     if (parentLower === "trash") {
                         linkedNoteFailOp(
@@ -2156,6 +2228,7 @@ AFFECT [[1224665461898798997]]
                     op.tempTitle = tempTitle;
                     op.startedAtMs = Date.now();
                     op.deadlineMs = op.startedAtMs + linkedNoteCreateTimeoutMs;
+                    linkedNoteArmDeadline(op);
 
                     var createParams = op.parentId ? (op.tempTitle + "," + op.parentId) : op.tempTitle;
                     var createReply = "";
@@ -2165,7 +2238,7 @@ AFFECT [[1224665461898798997]]
                         linkedNoteFailOp(
                             op,
                             "create-error",
-                            "rm-librarian failed to start notebook creation. No linked note was created."
+                            "rm-librarian did not confirm creating \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked."
                         );
                         return;
                     }
@@ -2190,10 +2263,26 @@ AFFECT [[1224665461898798997]]
                         linkedNoteSchedulePoll(op);
                         return;
                     }
+                    if (!createReply) {
+                        linkedNoteFailOp(
+                            op,
+                            "create-no-response",
+                            "rm-librarian did not confirm creating \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked."
+                        );
+                        return;
+                    }
+                    if (createReply.indexOf("ERROR:") === 0) {
+                        linkedNoteFailOp(
+                            op,
+                            "create-rejected",
+                            "rm-librarian rejected notebook creation (" + createReply + "). No linked note was created."
+                        );
+                        return;
+                    }
                     linkedNoteFailOp(
                         op,
-                        "create-rejected",
-                        "rm-librarian rejected notebook creation (" + (createReply || "no response") + "). No linked note was created."
+                        "create-unexpected",
+                        "rm-librarian returned an unexpected reply while creating \"" + op.tempTitle + "\" (" + createReply + "). If it appears in your library, it was left unlinked."
                     );
                 });
             }

@@ -60,9 +60,9 @@ Tested primarily on:
 - **reMarkable OS `3.26.0.68`**
 - **XOVI** with `qt-resource-rebuilder`
 
-This package ships QMD patches only (no native helper plugin). **Create linked note** uses [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) over `xovi-message-broker` and fails closed with an on-screen error if either extension is absent or incompatible with the tablet firmware.
+This package ships QMD patches only (no native helper plugin). **Create linked note** uses [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) (pinned `v0.3.1` on Paper Pro `3.26.0.68`; `v0.4.1` is incompatible with `3.26` and fails with `xofm.libs.library is not installed`) over `xovi-message-broker`, and fails closed with an on-screen error if either extension is absent or incompatible with the tablet firmware.
 
-This repo's installer does **not** install `rm-librarian` for you; install a firmware-compatible `rm-librarian` release separately if you use **Create linked note**.
+This repo's installer does **not** install `rm-librarian` for you; install the firmware-compatible `rm-librarian` release separately (`v0.3.1` on `3.26.0.68`) if you use **Create linked note**.
 
 ## Important dependency / conflict note
 
@@ -96,7 +96,7 @@ If a tablet already has retired native helpers (`desktop-clipboard-native.so` or
 
 To use **Create linked note**:
 
-1. Download a firmware-compatible `librarian-aarch64.so` from [`rm-librarian` releases](https://github.com/rmitchellscott/rm-librarian/releases)
+1. Download the firmware-compatible `librarian-aarch64.so` from [`rm-librarian` releases](https://github.com/rmitchellscott/rm-librarian/releases) (`v0.3.1` for Paper Pro `3.26.0.68`; avoid `v0.4.1` on `3.26`)
 2. Copy it to:
    - `/home/root/xovi/extensions.d/librarian-aarch64.so`
 3. Restart XOVI / xochitl
