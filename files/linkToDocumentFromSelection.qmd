@@ -1,7 +1,7 @@
 ; Martin / based on Mitchell Scott's tocFromSelection.qmd
 ; SPDX-License-Identifier: MIT
 ; Modified: 2026-04-15T00:00:00Z
-; Requires: betterToc.qmd
+; Requires: betterToc.qmd, docLinks.qmd
 ;
 ; Phase 1/2 selection UX for internal links:
 ; - adds a "link to document" affordance to selection popouts

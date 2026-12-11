@@ -1,0 +1,2430 @@
+; Martin / doc-links overlay on upstream Better ToC
+; SPDX-License-Identifier: GPL-3.0-only
+; Requires: betterToc.qmd (upstream 2de6891b9456b6b673428adf677073096f341404)
+
+AFFECT [[1658694193319203921]]
+    IMPORT QtCore 6.5
+    TRAVERSE [[6502786168]]
+        ASSERT tocReadEntries
+        LOCATE AFTER ALL
+        INSERT {
+            property Settings martinLastDocSettings: martinLastDocSettings
+
+            Settings {
+                id: martinLastDocSettings
+                category: "martinLastDoc"
+
+                property string currentDocId: ""
+                property string previousDocId: ""
+            }
+
+            property string linkFilePath: "file:///home/root/.local/share/remarkable/xochitl/%1/links.rm"
+            property string linkRmHeader: "reMarkable .lines file, version=6          "
+            property string linkJournalPath: "file:///home/root/.local/share/remarkable-doc-links/links-journal.conf"
+            property Settings linkJournalSettings: Settings {
+                location: "file:///home/root/.local/share/remarkable-doc-links/links-journal.conf"
+                category: "docLinksJournal"
+            }
+
+            function linkIsValidDocId(docId) {
+                return typeof docId === "string" && !!docId && docId !== "." && docId !== ".."
+                    && /^[A-Za-z0-9._-]+$/.test(docId);
+            }
+
+            function linkNormalizeRawEntry(value) {
+                if (!value || typeof value !== "object" || Array.isArray(value)
+                        || typeof value.sourcePageId !== "string" || !value.sourcePageId) {
+                    return null;
+                }
+                var anchorX = Number(value.anchorX !== undefined ? value.anchorX : 0);
+                var anchorY = Number(value.anchorY !== undefined ? value.anchorY : 0);
+                var anchorW = Number(value.anchorW !== undefined ? value.anchorW : 0.05);
+                var anchorH = Number(value.anchorH !== undefined ? value.anchorH : 0.05);
+                var sourcePage = Number(value.sourcePage !== undefined ? value.sourcePage : -1);
+                if (!isFinite(anchorX) || !isFinite(anchorY) || !isFinite(anchorW) || !isFinite(anchorH) || !isFinite(sourcePage)) {
+                    return null;
+                }
+                return {
+                    sourcePageId: value.sourcePageId,
+                    sourcePage: sourcePage,
+                    xrefKey: value.xrefKey ? String(value.xrefKey) : "",
+                    targetDocId: value.targetDocId ? String(value.targetDocId) : "",
+                    targetPageKey: value.targetPageKey ? String(value.targetPageKey) : "",
+                    targetDocName: value.targetDocName ? String(value.targetDocName) : "",
+                    anchorX: anchorX,
+                    anchorY: anchorY,
+                    anchorW: anchorW,
+                    anchorH: anchorH,
+                    anchorSpace: value.anchorSpace === "page" ? "page" : "view",
+                    createdAt: value.createdAt ? String(value.createdAt) : ""
+                };
+            }
+
+            function linkValidateEntriesMap(rawData) {
+                if (!rawData || typeof rawData !== "object" || Array.isArray(rawData)) {
+                    return { ok: false, error: "invalid-entries-map" };
+                }
+                var normalized = ({});
+                var keys = Object.keys(rawData);
+                for (var i = 0; i < keys.length; ++i) {
+                    var key = keys[i];
+                    var entry = key.indexOf("link:") === 0 ? linkNormalizeRawEntry(rawData[key]) : null;
+                    if (!entry) return { ok: false, error: "invalid-entry" };
+                    normalized[key] = entry;
+                }
+                return { ok: true, entries: normalized };
+            }
+
+            function linkParseRawPayload(docId, rawText) {
+                if (typeof rawText !== "string" || rawText.indexOf(linkRmHeader) !== 0) {
+                    return { ok: false, error: "corrupt-header" };
+                }
+                var body = rawText.slice(linkRmHeader.length);
+                if (body === "[cleared:" + docId + "]") {
+                    return { ok: true, state: "cleared", entries: ({}), raw: rawText };
+                }
+                if (body.indexOf("{") !== 0) return { ok: false, error: "corrupt-body" };
+                var parsed;
+                try {
+                    parsed = JSON.parse(body);
+                } catch (error) {
+                    return { ok: false, error: "corrupt-json" };
+                }
+                var validated = linkValidateEntriesMap(parsed);
+                return validated.ok
+                    ? { ok: true, state: "loaded", entries: validated.entries, raw: rawText }
+                    : { ok: false, error: validated.error };
+            }
+
+            function linkXhr(method, url, body, callback) {
+                var req = new XMLHttpRequest();
+                var settled = false;
+                function finish(failed) {
+                    if (settled) return;
+                    settled = true;
+                    var text = "";
+                    var headers = "";
+                    try {
+                        text = req.responseText || "";
+                        headers = req.getAllResponseHeaders() || "";
+                    } catch (error) {}
+                    callback({ failed: !!failed, text: text, headers: headers });
+                }
+                req.onreadystatechange = function () {
+                    if (req.readyState === XMLHttpRequest.DONE) finish(false);
+                };
+                req.onerror = function () { finish(true); };
+                try {
+                    req.open(method, url);
+                    body !== null && body !== undefined ? req.send(body) : req.send();
+                } catch (error) {
+                    finish(true);
+                }
+            }
+
+            function linkExtractJournalValue(iniText, docId) {
+                if (!iniText) return null;
+                var lines = iniText.split(/\r?\n/);
+                var inSection = false;
+                var prefix = docId + "=";
+                for (var i = 0; i < lines.length; ++i) {
+                    var line = lines[i];
+                    if (line.charAt(0) === "[") {
+                        inSection = (line === "[docLinksJournal]");
+                    } else if (inSection && line.indexOf(prefix) === 0) {
+                        return line.slice(prefix.length);
+                    }
+                }
+                return null;
+            }
+
+            function linkJournalRead(docId, callback) {
+                linkXhr("GET", linkJournalPath, null, function (res) {
+                    if (!res.text && !res.headers) {
+                        linkProbeFilePresence(linkJournalPath, function (presence) {
+                            callback(presence === "absent" ? null : { error: "unreadable-journal" });
+                        });
+                        return;
+                    }
+                    var encoded = linkExtractJournalValue(res.text, docId);
+                    if (!encoded) {
+                        callback(null);
+                        return;
+                    }
+                    try {
+                        var record = JSON.parse(decodeURIComponent(encoded));
+                        callback(record && record.state === "pending" && typeof record.prev === "string"
+                            ? record : { error: "invalid-journal" });
+                    } catch (error) {
+                        callback({ error: "invalid-journal" });
+                    }
+                });
+            }
+
+            function linkJournalCommit(docId, record, callback) {
+                var encoded = record ? encodeURIComponent(JSON.stringify(record)) : "";
+                if (String(linkJournalSettings.location) !== linkJournalPath) {
+                    linkJournalSettings.location = linkJournalPath;
+                }
+                var previousCached = linkJournalSettings.value(docId, "");
+                try {
+                    linkJournalSettings.setValue(docId, encoded);
+                    linkJournalSettings.sync();
+                } catch (error) {
+                    callback(false);
+                    return;
+                }
+                linkXhr("GET", linkJournalPath, null, function (res) {
+                    var diskVal = linkExtractJournalValue(res.text, docId);
+                    var verified = record ? (diskVal === encoded) : !diskVal;
+                    if (!verified) {
+                        try { linkJournalSettings.setValue(docId, previousCached); } catch (e) {}
+                    }
+                    callback(verified);
+                });
+            }
+
+            function linkProbeDirForEntry(dirPath, targetName, callback) {
+                var model = null;
+                var timer = null;
+                try {
+                    model = Qt.createQmlObject(
+                        'import Qt.labs.folderlistmodel; FolderListModel { showDirs: true; showDotAndDotDot: true; showHidden: true; folder: '
+                        + JSON.stringify("file://" + dirPath) + ' }',
+                        linkJournalSettings
+                    );
+                    timer = Qt.createQmlObject(
+                        'import QtQml; Timer { interval: 60; repeat: false; running: false }',
+                        linkJournalSettings
+                    );
+                } catch (error) {
+                    if (model) model.destroy();
+                    if (timer) timer.destroy();
+                    callback("unavailable");
+                    return;
+                }
+                var settled = false;
+                var waits = 0;
+                function finish(result) {
+                    if (settled) return;
+                    settled = true;
+                    timer.stop();
+                    model.destroy();
+                    timer.destroy();
+                    callback(result);
+                }
+                function inspect() {
+                    var sawSelf = false;
+                    var sawTarget = false;
+                    var selfPath = dirPath + "/.";
+                    for (var i = 0; i < model.count; ++i) {
+                        var name = model.get(i, "fileName");
+                        if (name === "." && model.get(i, "filePath") === selfPath) sawSelf = true;
+                        if (name === targetName) sawTarget = true;
+                    }
+                    finish(!sawSelf ? "error" : (sawTarget ? "exists" : "absent"));
+                }
+                model.statusChanged.connect(function () { if (model.status === 1) inspect(); });
+                timer.triggered.connect(function () {
+                    if (model.status === 1) inspect();
+                    else if (model.status === 0) finish("no-dir");
+                    else if (waits++ < 8) timer.start();
+                    else finish("error");
+                });
+                model.status === 1 ? inspect() : timer.start();
+            }
+
+            function linkProbeFilePresence(url, callback) {
+                var localPath = url.indexOf("file://") === 0 ? url.slice(7) : url;
+                var slash = localPath.lastIndexOf("/");
+                if (slash <= 0) {
+                    callback("error");
+                    return;
+                }
+                var docDir = localPath.slice(0, slash);
+                var fileName = localPath.slice(slash + 1);
+                var parentSlash = docDir.lastIndexOf("/");
+                var parentDir = parentSlash > 0 ? docDir.slice(0, parentSlash) : "/";
+                var docDirName = docDir.slice(parentSlash + 1);
+
+                linkProbeDirForEntry(docDir, fileName, function (docRes) {
+                    if (docRes === "exists" || docRes === "absent") {
+                        callback(docRes);
+                    } else if (docRes === "unavailable") {
+                        callback("error");
+                    } else {
+                        linkProbeDirForEntry(parentDir, docDirName, function (parentRes) {
+                            callback(parentRes === "absent" ? "absent" : "error");
+                        });
+                    }
+                });
+            }
+
+            function linkRecoverFromJournal(docId, resolvedPath, journal, fallbackError, callback) {
+                if (!journal || journal.state !== "pending") {
+                    callback({ ok: false, error: fallbackError });
+                    return;
+                }
+                var prevRaw = typeof journal.prev === "string" ? journal.prev : "";
+                var clearedRaw = linkRmHeader + "[cleared:" + docId + "]";
+                var healRaw = prevRaw !== "" ? prevRaw : clearedRaw;
+                var parsedPrev = prevRaw !== ""
+                    ? linkParseRawPayload(docId, prevRaw)
+                    : { ok: true, state: "cleared", entries: ({}), raw: clearedRaw };
+                if (!parsedPrev.ok) {
+                    callback({ ok: false, error: fallbackError });
+                    return;
+                }
+                linkXhr("PUT", resolvedPath, healRaw, function () {
+                    linkXhr("GET", resolvedPath, null, function (verifyRes) {
+                        if (verifyRes.text === healRaw) {
+                            linkJournalCommit(docId, null, function () {
+                                callback({ ok: true, state: parsedPrev.state, entries: parsedPrev.entries, raw: healRaw, recovered: true });
+                            });
+                        } else {
+                            callback({ ok: false, error: "recovery-write-failed", entries: parsedPrev.entries });
+                        }
+                    });
+                });
+            }
+
+            function linkReadEntries(docId, callback) {
+                if (typeof callback !== "function") return;
+                if (!linkIsValidDocId(docId)) {
+                    callback({ ok: false, error: "invalid-doc-id" });
+                    return;
+                }
+                var resolvedPath = linkFilePath.replace("%1", docId);
+                linkXhr("GET", resolvedPath, null, function (res) {
+                    linkJournalRead(docId, function (journal) {
+                        if (res.text.length > 0 || res.headers.length > 0) {
+                            var parsed = linkParseRawPayload(docId, res.text);
+                            if (parsed.ok) {
+                                if (journal && journal.state === "pending") {
+                                    linkJournalCommit(docId, null, function () { callback(parsed); });
+                                } else {
+                                    callback(parsed);
+                                }
+                                return;
+                            }
+                            linkRecoverFromJournal(docId, resolvedPath, journal, parsed.error, callback);
+                            return;
+                        }
+                        if (journal && journal.error) {
+                            callback({ ok: false, error: journal.error });
+                            return;
+                        }
+                        linkProbeFilePresence(resolvedPath, function (presence) {
+                            if (presence !== "absent") {
+                                callback({ ok: false, error: presence === "exists" ? "unreadable-file" : "unreadable-dir" });
+                                return;
+                            }
+                            if (journal && journal.state === "pending" && typeof journal.prev === "string" && journal.prev !== "") {
+                                linkRecoverFromJournal(docId, resolvedPath, journal, "missing-after-pending", callback);
+                                return;
+                            }
+                            var emptyResult = { ok: true, state: "absent", entries: ({}), raw: "" };
+                            if (journal && journal.state === "pending") {
+                                linkJournalCommit(docId, null, function () { callback(emptyResult); });
+                            } else {
+                                callback(emptyResult);
+                            }
+                        });
+                    });
+                });
+            }
+
+            function linkWriteEntries(docId, linkData, prevRaw, callback) {
+                if (!linkIsValidDocId(docId)) {
+                    callback({ ok: false, error: "invalid-doc-id" });
+                    return;
+                }
+                var validated = linkValidateEntriesMap(linkData);
+                if (!validated.ok) {
+                    callback({ ok: false, error: validated.error });
+                    return;
+                }
+                if (typeof prevRaw !== "string" || (prevRaw !== "" && !linkParseRawPayload(docId, prevRaw).ok)) {
+                    callback({ ok: false, error: "invalid-prev-snapshot" });
+                    return;
+                }
+                var nextRaw = Object.keys(validated.entries).length === 0
+                    ? (linkRmHeader + "[cleared:" + docId + "]")
+                    : (linkRmHeader + JSON.stringify(validated.entries));
+                var resolvedPath = linkFilePath.replace("%1", docId);
+                linkJournalCommit(docId, { state: "pending", prev: prevRaw }, function (journalOk) {
+                    if (!journalOk) {
+                        callback({ ok: false, error: "journal-write-failed" });
+                        return;
+                    }
+                    linkXhr("PUT", resolvedPath, nextRaw, function () {
+                        linkXhr("GET", resolvedPath, null, function (verifyRes) {
+                            if (verifyRes.text === nextRaw) {
+                                linkJournalCommit(docId, null, function () { callback({ ok: true, raw: nextRaw }); });
+                                return;
+                            }
+                            if (verifyRes.text === prevRaw && (prevRaw !== "" || verifyRes.headers.length === 0)) {
+                                linkJournalCommit(docId, null, function () { callback({ ok: false, error: "write-failed" }); });
+                                return;
+                            }
+                            var restoreRaw = prevRaw !== "" ? prevRaw : (linkRmHeader + "[cleared:" + docId + "]");
+                            linkXhr("PUT", resolvedPath, restoreRaw, function () {
+                                linkXhr("GET", resolvedPath, null, function (restoreVerify) {
+                                    if (restoreVerify.text === restoreRaw) {
+                                        linkJournalCommit(docId, null, function () { callback({ ok: false, error: "write-failed-restored" }); });
+                                    } else {
+                                        callback({ ok: false, error: "write-failed" });
+                                    }
+                                });
+                            });
+                        });
+                    });
+                });
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT [[1224665461898798997]]
+    TRAVERSE [[8397993708429497603]]
+        ASSERT tocEntries
+        ASSERT tocBuildModel
+        ASSERT tocNavigateToCrossDoc
+
+        REBUILD _open_helper
+            LOCATE BEFORE { Settings.lastOpen = document.id; }
+            REMOVE LOCATED
+            INSERT {
+                if (~&7082020628281&~.martinLastDocSettings.currentDocId != ~&6504254477&~.~&7712934851008712&~.~&5972374&~) {
+                    ~&7082020628281&~.martinLastDocSettings.previousDocId = ~&7082020628281&~.martinLastDocSettings.currentDocId
+                    ~&7082020628281&~.martinLastDocSettings.currentDocId = ~&6504254477&~.~&7712934851008712&~.~&5972374&~
+                    Settings.lastOpen = ~&6504254477&~.~&7712934851008712&~.~&5972374&~;
+                }
+            }
+        END REBUILD
+
+        REMOVE _pendingCrossDocPageId
+        REMOVE _crossDocBackTarget
+        REMOVE _pendingCrossDocXrefKey
+        REMOVE tocCancelCrossDocSelection
+        REMOVE tocCanMoveUp
+        REMOVE tocCanMoveDown
+        REMOVE tocMoveEntryUp
+        REMOVE tocMoveEntryDown
+
+        LOCATE AFTER _nativeTocModel
+        INSERT {
+            property var activeLinkBackStack: []
+            readonly property var activeLinkBackTarget: activeLinkBackStack.length > 0
+                ? activeLinkBackStack[activeLinkBackStack.length - 1]
+                : ~&6504117156&~
+            readonly property int activeLinkBackDepth: activeLinkBackStack.length
+            readonly property string lastDocPreviousDocId: ~&7082020628281&~.martinLastDocSettings.previousDocId || ""
+            readonly property bool lastDocAvailable: !!lastDocPreviousDocId && lastDocPreviousDocId !== (~&7712934851008712&~ ? (~&7712934851008712&~.~&5972374&~ || "") : "")
+
+            function lastDocBuildSidebarEntry() {
+                return {
+                    entryKind: "last_doc",
+                    ~&7083037950451&~: "last-doc",
+                    ~&6504095402&~: ~&6504222003&~("Last document"),
+                    ~&6504167078&~: -1,
+                    isUserEntry: ~&214625660372&~,
+                    isCrossDoc: ~&214625660372&~
+                };
+            }
+
+            function lastDocOpenPreviousDocument() {
+                var recentDocumentId = lastDocPreviousDocId;
+                if (!recentDocumentId || recentDocumentId === (~&7712934851008712&~ ? (~&7712934851008712&~.~&5972374&~ || "") : "")) {
+                    return;
+                }
+
+                if (~&7712934851008712&~) {
+                    LibraryController.setLastOpenedPage(~&7712934851008712&~, ~&477346483278306569&~);
+                }
+                ~&254540341572282132&~.~&7712989590835962&~.~&6504147419&~(recentDocumentId);
+            }
+
+            property int linkViewGeneration: 0
+            property var linkEntries: ({})
+            property bool linkLoading: false
+            property string _linkActiveDocId: ""
+            property var _linkStates: ({})
+            property int _linkSeq: 0
+            property string linkStorageError: ""
+            property string linkStorageErrorDocId: ""
+            property string linkCreateError: ""
+            property var currentPageLinkMarkers: []
+            property string linkedNoteXochitlDir: "file:///home/root/.local/share/remarkable/xochitl"
+            property int linkedNotePollIntervalMs: 150
+            property int linkedNoteCreateTimeoutMs: 12000
+            property int linkedNoteMaxPhaseAttempts: 40
+            property var _linkedNoteBroker: null
+            property var _linkedNoteCreateOp: null
+            readonly property bool _creatingLinkedNotebook: !!_linkedNoteCreateOp
+            property int _linkedNoteCreateSeq: 0
+
+            Timer {
+                id: linkedNoteCreateTimer
+                interval: ~&6504254477&~.linkedNotePollIntervalMs
+                repeat: false
+                running: false
+                onTriggered: ~&6504254477&~.linkedNoteAdvanceCreate()
+                Component.onDestruction: ~&6504254477&~.linkedNoteStopOp()
+            }
+
+            Timer {
+                id: linkedNoteCreateDeadlineTimer
+                interval: ~&6504254477&~.linkedNoteCreateTimeoutMs
+                repeat: false
+                running: false
+                onTriggered: ~&6504254477&~.linkedNoteHandleDeadline()
+            }
+
+            function linkClearCreateError() {
+                linkCreateError = "";
+            }
+
+            function linkedNoteReportError(reason, message) {
+                var msg = String(message || "Could not create linked note.");
+                linkCreateError = msg;
+                console.log("doc-links createLinkedNotebook error", "reason=" + String(reason || ""), msg);
+                try {
+                    ~&16765420033347753489&~({ ~&233736549263054&~: msg });
+                } catch (error) {
+                    console.log("doc-links createLinkedNotebook notify-failed", String(error));
+                }
+            }
+
+            function linkedNoteAcquireBroker() {
+                if (_linkedNoteBroker) {
+                    return _linkedNoteBroker;
+                }
+                try {
+                    var broker = Qt.createQmlObject(
+                        'import net.asivery.XoviMessageBroker 2.0; XoviMessageBroker { listeningFor: [] }',
+                        ~&6504254477&~
+                    );
+                    if (broker && typeof broker.sendSimpleSignal === "function") {
+                        _linkedNoteBroker = broker;
+                        return broker;
+                    }
+                    if (broker && typeof broker.destroy === "function") {
+                        broker.destroy();
+                    }
+                } catch (error) {
+                    console.log("doc-links createLinkedNotebook broker-unavailable", String(error));
+                }
+                return null;
+            }
+
+            function linkedNoteNormalizeUuid(value) {
+                var text = String(value === null || value === undefined ? "" : value).trim().toLowerCase();
+                return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(text) ? text : "";
+            }
+
+            function linkedNoteIsValidTempTitle(title) {
+                var text = String(title || "");
+                return text.length > 0 && /^[a-z0-9-]+$/.test(text) && !linkedNoteNormalizeUuid(text);
+            }
+
+            function linkedNoteRandomChunk() {
+                var raw = Math.floor(Math.random() * 2176782336).toString(36).replace(/[^a-z0-9]/g, "");
+                return raw || "0";
+            }
+
+            function linkedNoteCreateTempTitle(seq) {
+                var stamp = Date.now().toString(36).replace(/[^a-z0-9]/g, "");
+                return "doclinks-tmp-" + String(seq) + "-" + stamp + "-" + linkedNoteRandomChunk() + "-" + linkedNoteRandomChunk();
+            }
+
+            function linkedNoteCheckLibrarian(broker) {
+                if (!broker || typeof broker.sendSimpleSignal !== "function") {
+                    return {
+                        ok: false,
+                        reason: "broker-unavailable",
+                        message: "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                    };
+                }
+                var checks = [
+                    { signal: "lookupEntry", expected: "ERROR: empty input" },
+                    { signal: "createNotebook", expected: "ERROR: name is empty" },
+                    { signal: "renameEntry", expected: "ERROR: expected: nameOrId,newName" }
+                ];
+                for (var i = 0; i < checks.length; ++i) {
+                    var reply = "";
+                    try {
+                        reply = String(broker.sendSimpleSignal(checks[i].signal, "") || "").trim();
+                    } catch (error) {
+                        return {
+                            ok: false,
+                            reason: "broker-error",
+                            message: "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                        };
+                    }
+                    if (!reply) {
+                        return {
+                            ok: false,
+                            reason: "librarian-absent",
+                            message: "Create linked note requires a compatible rm-librarian extension."
+                        };
+                    }
+                    if (reply.toLowerCase().indexOf("extension not initialized") >= 0) {
+                        return {
+                            ok: false,
+                            reason: "librarian-incompatible",
+                            message: "rm-librarian is not initialized or is incompatible with this firmware."
+                        };
+                    }
+                    if (reply !== checks[i].expected) {
+                        return {
+                            ok: false,
+                            reason: "librarian-incompatible",
+                            message: "rm-librarian responded unexpectedly to " + checks[i].signal + " (" + reply + ") and may be incompatible with this firmware."
+                        };
+                    }
+                }
+                return { ok: true };
+            }
+
+            function linkedNoteParseJsonObject(rawText) {
+                if (typeof rawText !== "string") return null;
+                var trimmed = rawText.trim();
+                if (!trimmed || trimmed.charAt(0) !== "{") return null;
+                try {
+                    var parsed = JSON.parse(trimmed);
+                    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : null;
+                } catch (error) {
+                    return null;
+                }
+            }
+
+            function linkedNoteParseLookupReply(replyText) {
+                var trimmed = String(replyText === null || replyText === undefined ? "" : replyText).trim();
+                if (!trimmed) {
+                    return { status: "error", reason: "librarian-unavailable" };
+                }
+                if (trimmed.indexOf("ERROR:") === 0) {
+                    if (trimmed.toLowerCase().indexOf("not found") >= 0) {
+                        return { status: "retry" };
+                    }
+                    return { status: "error", reason: "lookup-error", detail: trimmed };
+                }
+                var lines = trimmed.split(/\r?\n/);
+                var ids = [];
+                for (var i = 0; i < lines.length; ++i) {
+                    var uuid = linkedNoteNormalizeUuid(lines[i]);
+                    if (!uuid) {
+                        return { status: "error", reason: "lookup-unexpected", detail: trimmed };
+                    }
+                    ids.push(uuid);
+                }
+                if (ids.length === 1) {
+                    return { status: "found", id: ids[0] };
+                }
+                return {
+                    status: "error",
+                    reason: ids.length > 1 ? "lookup-ambiguous" : "lookup-unexpected",
+                    detail: trimmed
+                };
+            }
+
+            function linkedNoteVerifyCreatedMetadata(meta, op, nowMs) {
+                if (!meta || typeof meta !== "object" || Array.isArray(meta) || !op) return false;
+                if (!op.targetDocId || op.targetDocId === op.sourceDocId) return false;
+                if (meta.type !== "DocumentType" || !!meta.deleted) return false;
+                if (String(meta.visibleName || "") !== op.tempTitle) return false;
+                if (typeof meta.parent !== "string") return false;
+                var parent = meta.parent.trim().toLowerCase();
+                if (parent === "trash" || parent !== op.parentId) return false;
+                var createdTs = Number(meta.createdTime);
+                var modifiedTs = Number(meta.lastModified);
+                var ts = (isFinite(createdTs) && createdTs > 0) ? createdTs : modifiedTs;
+                if (!isFinite(ts) || ts <= 0) return false;
+                return ts >= (op.startedAtMs - 60000) && ts <= (nowMs + 60000);
+            }
+
+            function linkedNoteVerifyFinalMetadata(meta, op) {
+                if (!meta || typeof meta !== "object" || Array.isArray(meta) || !op) return false;
+                if (meta.type !== "DocumentType" || !!meta.deleted) return false;
+                if (String(meta.visibleName || "") !== op.finalTitle) return false;
+                if (typeof meta.parent !== "string") return false;
+                var parent = meta.parent.trim().toLowerCase();
+                return parent !== "trash" && parent === op.parentId;
+            }
+
+            function linkedNoteExtractFirstPageId(content) {
+                if (!content || typeof content !== "object" || Array.isArray(content)) return "";
+                if (content.cPages && typeof content.cPages === "object" && !Array.isArray(content.cPages)) {
+                    var cPages = Array.isArray(content.cPages.pages) ? content.cPages.pages : [];
+                    var live = [];
+                    for (var i = 0; i < cPages.length; ++i) {
+                        var page = cPages[i];
+                        if (!page || typeof page !== "object") continue;
+                        if (page.deleted && page.deleted.value) continue;
+                        var pid = typeof page.id === "string" ? page.id.trim() : "";
+                        if (!pid) continue;
+                        var hasIdx = !!(page.idx && page.idx.value !== undefined && page.idx.value !== null && String(page.idx.value) !== "");
+                        live.push({ id: pid, hasIdx: hasIdx, idx: hasIdx ? String(page.idx.value) : "", order: i });
+                    }
+                    if (live.length > 0) {
+                        live.sort(function (a, b) {
+                            if (a.hasIdx !== b.hasIdx) {
+                                return a.hasIdx ? -1 : 1;
+                            }
+                            if (a.hasIdx && a.idx !== b.idx) {
+                                return a.idx < b.idx ? -1 : 1;
+                            }
+                            return a.order - b.order;
+                        });
+                        return live[0].id;
+                    }
+                    return "";
+                }
+                var legacy = Array.isArray(content.pages) ? content.pages : null;
+                if (legacy) {
+                    for (var j = 0; j < legacy.length; ++j) {
+                        if (typeof legacy[j] === "string" && legacy[j].trim()) {
+                            return legacy[j].trim();
+                        }
+                    }
+                }
+                return "";
+            }
+
+            function linkedNoteMetadataPath(docId) {
+                return linkedNoteXochitlDir + "/" + docId + ".metadata";
+            }
+
+            function linkedNoteContentPath(docId) {
+                return linkedNoteXochitlDir + "/" + docId + ".content";
+            }
+
+            function linkedNoteReadJsonObjectAsync(path, callback) {
+                ~&7082020628281&~.linkXhr("GET", path, null, function (res) {
+                    if (!res || res.failed) {
+                        callback(null);
+                        return;
+                    }
+                    callback(linkedNoteParseJsonObject(res.text));
+                });
+            }
+
+            function linkedNoteIsOpCurrent(op) {
+                if (!op || _linkedNoteCreateOp !== op) return false;
+                var currentDocId = document ? String(document.id || "") : "";
+                return !!currentDocId && currentDocId === op.sourceDocId && linkViewGeneration === op.sourceViewGeneration;
+            }
+
+            function linkedNoteStopOp() {
+                _linkedNoteCreateOp = null;
+                linkedNoteCreateTimer.stop();
+                linkedNoteCreateDeadlineTimer.stop();
+            }
+
+            function linkedNoteArmDeadline(op) {
+                if (!linkedNoteIsOpCurrent(op)) return;
+                linkedNoteCreateDeadlineTimer.interval = Math.max(1, op.deadlineMs - Date.now());
+                linkedNoteCreateDeadlineTimer.restart();
+            }
+
+            function linkedNoteHandleDeadline() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkedNoteCreateDeadlineTimer.stop();
+                    return;
+                }
+                if (!linkedNoteIsOpCurrent(op)) {
+                    linkedNoteCancelOnDocumentChange();
+                    return;
+                }
+                linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+            }
+
+            function linkedNoteFailOp(op, reason, message) {
+                if (op && _linkedNoteCreateOp !== op) return;
+                linkedNoteStopOp();
+                linkedNoteReportError(reason, message);
+            }
+
+            function linkedNoteSchedulePoll(op) {
+                if (!linkedNoteIsOpCurrent(op)) return;
+                if (Date.now() > op.deadlineMs || op.attempts >= linkedNoteMaxPhaseAttempts) {
+                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                    return;
+                }
+                linkedNoteCreateTimer.interval = linkedNotePollIntervalMs;
+                linkedNoteCreateTimer.start();
+            }
+
+            function linkedNoteTimeoutMessage(op) {
+                if (op.phase === "reading_parent") {
+                    return "Timed out reading this notebook's folder metadata. No linked note was created.";
+                }
+                if (op.phase === "looking_up") {
+                    return "Timed out waiting for rm-librarian to create \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked.";
+                }
+                if (op.phase === "verifying_created") {
+                    return "Timed out verifying the new notebook \"" + op.tempTitle + "\". It was left unlinked.";
+                }
+                if (op.phase === "verifying_final") {
+                    if (!op.renameConfirmed) {
+                        return "Timed out waiting to rename \"" + op.tempTitle + "\" to \"" + op.finalTitle + "\". The notebook was left unlinked.";
+                    }
+                    return "Created \"" + op.finalTitle + "\" but timed out finding its first page. The notebook was left unlinked.";
+                }
+                return "Timed out creating linked note. Any notebook already started was left unlinked.";
+            }
+
+            function linkedNoteFinalizeCreatedNotebook(op, targetPageKey) {
+                if (!linkedNoteIsOpCurrent(op)) {
+                    return;
+                }
+                if (linkGetState(op.sourceDocId).status === "error") {
+                    linkedNoteFailOp(op, "storage-error", "Created \"" + op.finalTitle + "\" but saved links for this notebook became unreadable. The notebook was left unlinked.");
+                    return;
+                }
+                var finalTitle = op.finalTitle || "Linked note";
+                var targetDocId = op.targetDocId;
+                var pendingEntry = {
+                    sourceDocId: op.sourceDocId,
+                    targetDocId: targetDocId,
+                    targetPageKey: targetPageKey,
+                    targetDocName: finalTitle,
+                    sourcePage: op.sourcePage,
+                    sourcePageId: op.sourcePageId,
+                    sourceAnchor: op.sourceAnchor
+                };
+                var xrefKey = tocAddCrossDocEntry(
+                    finalTitle,
+                    targetDocId,
+                    targetPageKey,
+                    finalTitle,
+                    op.sourcePage
+                );
+                var linkKey = linkAddEntryFromPending(pendingEntry, xrefKey);
+                if (!linkKey) {
+                    if (xrefKey && typeof tocDeleteEntry === "function") {
+                        tocDeleteEntry(xrefKey);
+                    }
+                    linkedNoteFailOp(op, "link-save-failed", "Created \"" + finalTitle + "\" but could not save the source link. The notebook was left unlinked.");
+                    return;
+                }
+                linkedNoteStopOp();
+                linkClearCreateError();
+                tocNavigateToCrossDoc(xrefKey, targetDocId, targetPageKey);
+            }
+
+            function linkedNoteAdvanceCreate() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkedNoteCreateTimer.stop();
+                    return;
+                }
+                if (op.waitingAsync) {
+                    return;
+                }
+                if (!linkedNoteIsOpCurrent(op)) {
+                    linkedNoteCancelOnDocumentChange();
+                    return;
+                }
+                if (Date.now() > op.deadlineMs || op.attempts >= linkedNoteMaxPhaseAttempts) {
+                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                    return;
+                }
+                var broker = linkedNoteAcquireBroker();
+                if (!broker) {
+                    linkedNoteFailOp(op, "broker-unavailable", "xovi-message-broker became unavailable. Any new notebook was left unlinked.");
+                    return;
+                }
+
+                if (op.phase === "looking_up") {
+                    op.attempts += 1;
+                    var lookupReply = "";
+                    try {
+                        lookupReply = String(broker.sendSimpleSignal("lookupEntry", op.tempTitle) || "");
+                    } catch (error) {
+                        linkedNoteFailOp(op, "lookup-error", "rm-librarian failed while looking up \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked.");
+                        return;
+                    }
+                    console.log("doc-links createLinkedNotebook lookup",
+                        "attempt=" + op.attempts,
+                        "reply=" + lookupReply);
+                    var parsed = linkedNoteParseLookupReply(lookupReply);
+                    if (parsed.status === "retry") {
+                        linkedNoteSchedulePoll(op);
+                        return;
+                    }
+                    if (parsed.status === "found") {
+                        op.targetDocId = parsed.id;
+                        op.phase = "verifying_created";
+                        op.attempts = 0;
+                        linkedNoteAdvanceCreate();
+                        return;
+                    }
+                    if (parsed.reason === "lookup-ambiguous") {
+                        linkedNoteFailOp(op, parsed.reason, "Multiple notebooks matched temporary title \"" + op.tempTitle + "\". Neither was renamed or linked.");
+                        return;
+                    }
+                    linkedNoteFailOp(op, parsed.reason, "rm-librarian lookup failed for \"" + op.tempTitle + "\" (" + (parsed.detail || parsed.reason) + "). If it appears in your library, it was left unlinked.");
+                    return;
+                }
+
+                if (op.phase === "verifying_created") {
+                    op.attempts += 1;
+                    op.waitingAsync = true;
+                    linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
+                        if (!linkedNoteIsOpCurrent(op)) return;
+                        op.waitingAsync = false;
+                        if (Date.now() > op.deadlineMs) {
+                            linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                            return;
+                        }
+                        if (!meta) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        if (!linkedNoteVerifyCreatedMetadata(meta, op, Date.now())) {
+                            linkedNoteFailOp(op, "verify-created-mismatch", "New notebook metadata did not match \"" + op.tempTitle + "\". It was not renamed or linked.");
+                            return;
+                        }
+                        op.phase = "renaming";
+                        op.attempts = 0;
+                        var renameReply = "";
+                        try {
+                            renameReply = String(broker.sendSimpleSignal("renameEntry", op.targetDocId + "," + op.finalTitle) || "").trim();
+                        } catch (error) {
+                            linkedNoteFailOp(op, "rename-error", "Created temporary notebook \"" + op.tempTitle + "\" but renaming it failed. It was left unlinked.");
+                            return;
+                        }
+                        console.log("doc-links createLinkedNotebook rename",
+                            "targetDocId=" + op.targetDocId,
+                            "reply=" + renameReply);
+                        if (renameReply !== "ok") {
+                            linkedNoteFailOp(op, "rename-rejected", "Created temporary notebook \"" + op.tempTitle + "\" but rm-librarian rejected renaming it (" + (renameReply || "no response") + "). It was left unlinked.");
+                            return;
+                        }
+                        op.renameRequested = true;
+                        op.phase = "verifying_final";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
+                    });
+                    return;
+                }
+
+                if (op.phase === "verifying_final") {
+                    op.attempts += 1;
+                    op.waitingAsync = true;
+                    linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.targetDocId), function (meta) {
+                        if (!linkedNoteIsOpCurrent(op)) return;
+                        if (Date.now() > op.deadlineMs) {
+                            op.waitingAsync = false;
+                            linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                            return;
+                        }
+                        if (meta && linkedNoteVerifyFinalMetadata(meta, op)) {
+                            if (!op.renameConfirmed) {
+                                op.renameConfirmed = true;
+                                op.attempts = 0;
+                            }
+                            linkedNoteReadJsonObjectAsync(linkedNoteContentPath(op.targetDocId), function (content) {
+                                if (!linkedNoteIsOpCurrent(op)) return;
+                                op.waitingAsync = false;
+                                if (Date.now() > op.deadlineMs) {
+                                    linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                                    return;
+                                }
+                                var pageId = linkedNoteExtractFirstPageId(content);
+                                if (!pageId) {
+                                    linkedNoteSchedulePoll(op);
+                                    return;
+                                }
+                                op.targetPageKey = pageId;
+                                linkedNoteFinalizeCreatedNotebook(op, pageId);
+                            });
+                            return;
+                        }
+                        op.waitingAsync = false;
+                        if (!meta) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        var parent = typeof meta.parent === "string" ? meta.parent.trim().toLowerCase() : null;
+                        if (!op.renameConfirmed && meta.type === "DocumentType" && !meta.deleted
+                                && parent !== null && parent !== "trash" && parent === op.parentId
+                                && String(meta.visibleName || "") === op.tempTitle) {
+                            linkedNoteSchedulePoll(op);
+                            return;
+                        }
+                        linkedNoteFailOp(op, "verify-final-mismatch", "Renamed notebook metadata did not match \"" + op.finalTitle + "\". No link was created.");
+                    });
+                    return;
+                }
+            }
+
+            function linkedNoteCancelOnDocumentChange() {
+                var op = _linkedNoteCreateOp;
+                if (!op) {
+                    linkClearCreateError();
+                    return;
+                }
+                linkedNoteStopOp();
+                var message = op.notebookRequested
+                    ? "Stopped creating linked note when leaving this notebook. Any notebook already started was left unlinked."
+                    : "Stopped creating linked note when leaving this notebook. No linked note was created.";
+                linkedNoteReportError("canceled-document-changed", message);
+            }
+
+            function linkCloneEntriesMap(sourceMap) {
+                var out = ({});
+                if (!sourceMap || typeof sourceMap !== "object") return out;
+                var keys = Object.keys(sourceMap);
+                for (var i = 0; i < keys.length; ++i) {
+                    var copy = ~&7082020628281&~.linkNormalizeRawEntry(sourceMap[keys[i]]);
+                    if (copy) out[keys[i]] = copy;
+                }
+                return out;
+            }
+
+            function linkGetState(docId) {
+                var key = String(docId || "");
+                if (!_linkStates[key]) {
+                    _linkStates[key] = {
+                        docId: key, status: "idle", loadToken: 0, writeToken: 0, writing: false,
+                        baseEntries: ({}), baseRaw: "", pendingEdits: [], lastError: ""
+                    };
+                }
+                return _linkStates[key];
+            }
+
+            function linkApplyEdits(baseEntries, edits) {
+                var out = linkCloneEntriesMap(baseEntries);
+                for (var i = 0; i < edits.length; ++i) {
+                    var edit = edits[i];
+                    if (edit.op === "add") {
+                        var added = ~&7082020628281&~.linkNormalizeRawEntry(edit.entry);
+                        if (added) out[edit.key] = added;
+                    } else if (edit.op === "update" && out[edit.key]) {
+                        var patchKeys = Object.keys(edit.patch);
+                        for (var p = 0; p < patchKeys.length; ++p) {
+                            out[edit.key][patchKeys[p]] = edit.patch[patchKeys[p]];
+                        }
+                    } else if (edit.op === "remove") {
+                        delete out[edit.key];
+                    } else if (edit.op === "removeXref") {
+                        var keys = Object.keys(out);
+                        for (var k = 0; k < keys.length; ++k) {
+                            if (out[keys[k]] && out[keys[k]].xrefKey === edit.xrefKey) delete out[keys[k]];
+                        }
+                    }
+                }
+                return out;
+            }
+
+            function linkSyncActiveView() {
+                if (!_linkActiveDocId) {
+                    linkLoading = false;
+                    linkEntries = ({});
+                    currentPageLinkMarkers = [];
+                    return;
+                }
+                var state = linkGetState(_linkActiveDocId);
+                linkLoading = (state.status === "loading");
+                linkEntries = linkApplyEdits(state.baseEntries, state.pendingEdits);
+                linkRefreshCurrentPageMarkers();
+            }
+
+            function linkReportStorageError(docId, phase, detail) {
+                var detailText = String(detail || "unknown error");
+                var message = phase === "read"
+                    ? ("Could not load saved links (" + detailText + "). Existing links were left untouched.")
+                    : (phase === "save-blocked"
+                        ? ("Could not save links while saved links are unreadable (" + detailText + ").")
+                        : ("Could not save link changes (" + detailText + "). Unsaved changes were discarded. Reopen the notebook to retry."));
+                if (docId) linkGetState(docId).lastError = message;
+                linkStorageError = message;
+                linkStorageErrorDocId = String(docId || "");
+                console.log("doc-links storage-error", "docId=" + (docId || ""), "phase=" + (phase || ""), "detail=" + detailText);
+                try {
+                    ~&16765420033347753489&~({ ~&233736549263054&~: message });
+                } catch (error) {
+                    console.log("doc-links storage-error notify-failed", String(error));
+                }
+            }
+
+            function linkClearStorageError(docId) {
+                if (!docId || linkStorageErrorDocId === String(docId)) {
+                    linkStorageError = "";
+                    linkStorageErrorDocId = "";
+                }
+            }
+
+            function linkStartLoadForDoc(docId) {
+                var state = linkGetState(docId);
+                if (state.writing || state.status === "loading") {
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
+                    return;
+                }
+                var token = ++_linkSeq;
+                state.status = "loading";
+                state.loadToken = token;
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+                ~&7082020628281&~.linkReadEntries(docId, function (result) {
+                    linkHandleReadResult(docId, token, result);
+                });
+            }
+
+            function linkLoadEntries() {
+                var docId = document ? String(document.id || "") : "";
+                _linkActiveDocId = docId;
+                if (!docId) {
+                    linkSyncActiveView();
+                    return;
+                }
+                linkStartLoadForDoc(docId);
+            }
+
+            function linkHandleReadResult(docId, token, result) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || state.status !== "loading" || state.loadToken !== token) return;
+                var snapshot = null;
+                if (result && result.ok && typeof result.raw === "string") {
+                    snapshot = result.state === "absent" && result.raw === ""
+                        ? { ok: true, state: "absent", entries: ({}) }
+                        : ~&7082020628281&~.linkParseRawPayload(docId, result.raw);
+                }
+                if (!snapshot || !snapshot.ok || snapshot.state !== result.state) {
+                    state.status = "error";
+                    if (result && result.error === "recovery-write-failed" && result.entries) state.baseEntries = linkCloneEntriesMap(result.entries);
+                    state.pendingEdits = [];
+                    linkReportStorageError(docId, "read", result && result.error ? result.error : "invalid-read-result");
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
+                    return;
+                }
+                state.baseEntries = snapshot.entries;
+                state.baseRaw = result.raw;
+                state.status = "ready";
+                state.lastError = "";
+                linkClearStorageError(docId);
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+                if (state.pendingEdits.length > 0) linkPersistDoc(docId);
+            }
+
+            function linkPersistDoc(docId) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || state.status !== "ready" || state.writing || state.pendingEdits.length === 0) return;
+                var batchCount = state.pendingEdits.length;
+                var nextEntries = linkApplyEdits(state.baseEntries, state.pendingEdits);
+                if (JSON.stringify(nextEntries) === JSON.stringify(state.baseEntries)) {
+                    state.pendingEdits = [];
+                    return;
+                }
+                var token = ++_linkSeq;
+                state.writing = true;
+                state.writeToken = token;
+                ~&7082020628281&~.linkWriteEntries(docId, nextEntries, state.baseRaw, function (result) {
+                    linkHandleWriteResult(docId, token, batchCount, nextEntries, result);
+                });
+            }
+
+            function linkHandleWriteResult(docId, token, batchCount, writtenEntries, result) {
+                var state = _linkStates[String(docId || "")];
+                if (!state || !state.writing || state.writeToken !== token) return;
+                state.writing = false;
+                if (result && result.ok && typeof result.raw === "string" && result.raw.length > 0) {
+                    state.baseEntries = linkCloneEntriesMap(writtenEntries);
+                    state.baseRaw = result.raw;
+                    state.pendingEdits = state.pendingEdits.slice(batchCount);
+                    state.lastError = "";
+                    linkClearStorageError(docId);
+                    if (_linkActiveDocId === docId) linkSyncActiveView();
+                    if (state.pendingEdits.length > 0) linkPersistDoc(docId);
+                    return;
+                }
+                state.pendingEdits = [];
+                state.status = "error";
+                linkReportStorageError(docId, "write", result && result.error ? result.error : "write-failed");
+                if (_linkActiveDocId === docId) linkSyncActiveView();
+            }
+
+            function linkEnqueueEdit(docId, edit) {
+                var targetDocId = String(docId || _linkActiveDocId || (document ? (document.id || "") : ""));
+                if (!targetDocId) return false;
+                var state = linkGetState(targetDocId);
+                if (state.status === "error") {
+                    linkReportStorageError(targetDocId, "save-blocked", state.lastError || "unreadable-links");
+                    return false;
+                }
+                state.pendingEdits.push(edit);
+                if (state.status === "idle") linkStartLoadForDoc(targetDocId);
+                else if (state.status === "ready") linkPersistDoc(targetDocId);
+                if (_linkActiveDocId === targetDocId) linkSyncActiveView();
+                return true;
+            }
+
+            function linkNormalizeAnchor(anchor) {
+                if (!anchor)
+                    return null;
+
+                var space = (anchor.space || "").toString();
+                if (space !== "page") {
+                    space = "view";
+                }
+
+                var x = Number(anchor.x);
+                var y = Number(anchor.y);
+                var w = Number(anchor.w);
+                var h = Number(anchor.h);
+
+                if (!isFinite(x) || !isFinite(y) || !isFinite(w) || !isFinite(h)) {
+                    return null;
+                }
+
+                w = Math.max(0.02, Math.min(1, w));
+                h = Math.max(0.02, Math.min(1, h));
+                x = Math.max(0, Math.min(1 - w, x));
+                y = Math.max(0, Math.min(1 - h, y));
+
+                return {
+                    x: x,
+                    y: y,
+                    w: w,
+                    h: h,
+                    space: space
+                };
+            }
+
+            function linkAnchorDistance(a, b) {
+                if (!a || !b) {
+                    return 999;
+                }
+                var ax = Number(a.x !== undefined ? a.x : a.anchorX);
+                var ay = Number(a.y !== undefined ? a.y : a.anchorY);
+                var aw = Number(a.w !== undefined ? a.w : a.anchorW);
+                var ah = Number(a.h !== undefined ? a.h : a.anchorH);
+                var bx = Number(b.x !== undefined ? b.x : b.anchorX);
+                var by = Number(b.y !== undefined ? b.y : b.anchorY);
+                var bw = Number(b.w !== undefined ? b.w : b.anchorW);
+                var bh = Number(b.h !== undefined ? b.h : b.anchorH);
+                if (!isFinite(ax) || !isFinite(ay) || !isFinite(aw) || !isFinite(ah)
+                        || !isFinite(bx) || !isFinite(by) || !isFinite(bw) || !isFinite(bh)) {
+                    return 999;
+                }
+                var acx = ax + aw / 2;
+                var acy = ay + ah / 2;
+                var bcx = bx + bw / 2;
+                var bcy = by + bh / 2;
+                return Math.sqrt(Math.pow(acx - bcx, 2) + Math.pow(acy - bcy, 2))
+                    + Math.abs(aw - bw) * 0.5
+                    + Math.abs(ah - bh) * 0.5;
+            }
+
+            function linkUpdateEntry(linkKey, patch, docId) {
+                if (!linkKey || !patch || typeof patch !== "object") {
+                    return false;
+                }
+                var cleanPatch = ({});
+                var stringFields = ["sourcePageId", "xrefKey", "targetDocId", "targetPageKey", "targetDocName"];
+                for (var i = 0; i < stringFields.length; ++i) {
+                    var sf = stringFields[i];
+                    if (patch[sf] !== undefined) {
+                        var strVal = String(patch[sf] || "");
+                        if (sf === "sourcePageId" && !strVal) {
+                            return false;
+                        }
+                        cleanPatch[sf] = strVal;
+                    }
+                }
+                var numFields = ["sourcePage", "anchorX", "anchorY", "anchorW", "anchorH"];
+                for (var j = 0; j < numFields.length; ++j) {
+                    var nf = numFields[j];
+                    if (patch[nf] !== undefined) {
+                        var numVal = Number(patch[nf]);
+                        if (!isFinite(numVal)) {
+                            return false;
+                        }
+                        cleanPatch[nf] = numVal;
+                    }
+                }
+                if (patch.anchorSpace !== undefined) {
+                    cleanPatch.anchorSpace = patch.anchorSpace === "page" ? "page" : "view";
+                }
+                if (Object.keys(cleanPatch).length === 0) {
+                    return false;
+                }
+                return linkEnqueueEdit(docId, { op: "update", key: String(linkKey), patch: cleanPatch });
+            }
+
+            function linkMovedSelectionKey(previousAnchor) {
+                var oldAnchor = linkNormalizeAnchor(previousAnchor);
+                if (!oldAnchor || !document) return "";
+                var pageId = currentPageId || (document ? document.idForPage(currentPage) : "");
+                if (!pageId) {
+                    return "";
+                }
+
+                var bestKey = "";
+                var bestScore = 999;
+                var secondScore = 999;
+                Object.keys(linkEntries).forEach(function (key) {
+                    var entry = linkEntries[key] || {};
+                    if (entry.sourcePageId !== pageId) {
+                        return;
+                    }
+                    if ((entry.anchorSpace || "view").toString() !== oldAnchor.space) {
+                        return;
+                    }
+                    var score = linkAnchorDistance({
+                        x: entry.anchorX,
+                        y: entry.anchorY,
+                        w: entry.anchorW,
+                        h: entry.anchorH
+                    }, oldAnchor);
+                    if (score < bestScore) {
+                        secondScore = bestScore;
+                        bestScore = score;
+                        bestKey = key;
+                    } else if (score < secondScore) {
+                        secondScore = score;
+                    }
+                });
+
+                if (!bestKey || bestScore > 0.04 || (secondScore < 999 && secondScore - bestScore < 0.01)) {
+                    return "";
+                }
+
+                return bestKey;
+            }
+
+            function linkUpdateMovedSelectionAnchor(previousAnchor, nextAnchor) {
+                var bestKey = linkMovedSelectionKey(previousAnchor);
+                var oldAnchor = linkNormalizeAnchor(previousAnchor);
+                var newAnchor = linkNormalizeAnchor(nextAnchor);
+                if (!bestKey || !newAnchor || oldAnchor.space !== newAnchor.space
+                        || linkAnchorDistance(oldAnchor, newAnchor) < 0.0001) return false;
+                return linkUpdateEntry(bestKey, {
+                    anchorX: newAnchor.x,
+                    anchorY: newAnchor.y,
+                    anchorW: newAnchor.w,
+                    anchorH: newAnchor.h,
+                    anchorSpace: newAnchor.space || "view"
+                }, document.id);
+            }
+
+            function linkAddEntryFromPending(pendingEntry, xrefKey) {
+                if (!pendingEntry || !pendingEntry.sourceAnchor || !pendingEntry.sourcePageId) {
+                    console.log("doc-links addEntry skipped",
+                        "hasPending=" + !!pendingEntry,
+                        "hasAnchor=" + !!(pendingEntry && pendingEntry.sourceAnchor),
+                        "pageId=" + (pendingEntry && pendingEntry.sourcePageId ? pendingEntry.sourcePageId : ""),
+                        "xref=" + (xrefKey || ""));
+                    return "";
+                }
+
+                var anchor = linkNormalizeAnchor(pendingEntry.sourceAnchor);
+                if (!anchor) {
+                    console.log("doc-links addEntry bad-anchor", JSON.stringify(pendingEntry.sourceAnchor));
+                    return "";
+                }
+
+                var sourceDocId = String(pendingEntry.sourceDocId || "");
+                if (!sourceDocId) {
+                    return "";
+                }
+
+                var linkKey = "link:" + Math.random().toString(36).slice(2, 10);
+                var entry = {
+                    sourcePageId: pendingEntry.sourcePageId,
+                    sourcePage: pendingEntry.sourcePage !== undefined ? pendingEntry.sourcePage : currentPage,
+                    xrefKey: xrefKey || "",
+                    targetDocId: pendingEntry.targetDocId || "",
+                    targetPageKey: pendingEntry.targetPageKey || "",
+                    targetDocName: pendingEntry.targetDocName || "",
+                    anchorX: anchor.x,
+                    anchorY: anchor.y,
+                    anchorW: anchor.w,
+                    anchorH: anchor.h,
+                    anchorSpace: anchor.space || "view",
+                    createdAt: new Date().toISOString()
+                };
+                if (!linkEnqueueEdit(sourceDocId, { op: "add", key: linkKey, entry: entry })) {
+                    return "";
+                }
+                return linkKey;
+            }
+
+            function linkRemoveEntry(linkKey, docId) {
+                if (!linkKey) {
+                    return false;
+                }
+                return linkEnqueueEdit(docId, { op: "remove", key: String(linkKey) });
+            }
+
+            function linkRemoveEntriesForXref(xrefKey, docId) {
+                if (!xrefKey) {
+                    return false;
+                }
+                return linkEnqueueEdit(docId, { op: "removeXref", xrefKey: String(xrefKey) });
+            }
+
+            function linkRevalidateEntries() {
+                linkRefreshCurrentPageMarkers();
+            }
+
+            function linkRefreshCurrentPageMarkers() {
+                var pageId = currentPageId || (document ? document.idForPage(currentPage) : "");
+                if (!pageId) {
+                    currentPageLinkMarkers = [];
+                    return;
+                }
+
+                var markers = [];
+                Object.keys(linkEntries).forEach(function (key) {
+                    var entry = linkEntries[key] || {};
+                    if (entry.sourcePageId !== pageId) {
+                        return;
+                    }
+                    markers.push({
+                        key: key,
+                        xrefKey: entry.xrefKey || "",
+                        targetDocId: entry.targetDocId || "",
+                        targetPageKey: entry.targetPageKey || "",
+                        targetDocName: entry.targetDocName || "",
+                        anchorX: Number(entry.anchorX !== undefined ? entry.anchorX : 0),
+                        anchorY: Number(entry.anchorY !== undefined ? entry.anchorY : 0),
+                        anchorW: Number(entry.anchorW !== undefined ? entry.anchorW : 0.05),
+                        anchorH: Number(entry.anchorH !== undefined ? entry.anchorH : 0.05),
+                        anchorSpace: (entry.anchorSpace || "view").toString()
+                    });
+                });
+                currentPageLinkMarkers = markers;
+            }
+
+            function linkNavigate(marker) {
+                if (!marker) {
+                    return;
+                }
+                tocNavigateToCrossDoc(marker.xrefKey || "", marker.targetDocId, marker.targetPageKey);
+            }
+
+            onLinkEntriesChanged: {
+                linkRefreshCurrentPageMarkers();
+            }
+
+            onCurrentPageIdChanged: {
+                linkRefreshCurrentPageMarkers();
+            }
+
+            function tocNavigateBackFromLinkedDoc() {
+                ~&214622607920&~ backStack = activeLinkBackStack || [];
+                ~&5972376&~ (backStack.length === 0 || !~&7712934851008712&~) ~&7083121450889&~;
+
+                ~&214622607920&~ backTarget = backStack[backStack.length - 1];
+                ~&214622607920&~ targetEntry = ~&233694067165438&~.~&8399431778896295215&~(backTarget.docId);
+                ~&5972376&~ (!targetEntry) {
+                    activeLinkBackStack = backStack.slice(0, backStack.length - 1);
+                    ~&7083121450889&~;
+                }
+
+                navigator.pendingLinkVisit = {docId: backTarget.docId, pageKey: backTarget.pageKey,
+                    stack: backStack.slice(0, -1)};
+                ~&254540341572282132&~.~&9497240032101537789&~(targetEntry, 0);
+            }
+
+            function tocCreateLinkedNotebook(sourceAnchor) {
+                var sourceDocId = document ? String(document.id || "") : "";
+                if (!sourceDocId || _linkedNoteCreateOp) {
+                    return;
+                }
+
+                linkClearCreateError();
+
+                var normalizedAnchor = linkNormalizeAnchor(sourceAnchor);
+                var sourcePageId = String(currentPageId || (document && document.idForPage ? document.idForPage(currentPage) : "") || "");
+                if (!normalizedAnchor || !sourcePageId) {
+                    linkedNoteReportError(
+                        "missing-source-context",
+                        "Could not capture the selected ink or current page. No linked note was created."
+                    );
+                    return;
+                }
+
+                if (linkGetState(sourceDocId).status === "error") {
+                    linkedNoteReportError(
+                        "storage-error",
+                        "Could not create linked note because saved links for this notebook are unreadable. No linked note was created."
+                    );
+                    return;
+                }
+
+                var broker = linkedNoteAcquireBroker();
+                if (!broker) {
+                    linkedNoteReportError(
+                        "broker-unavailable",
+                        "Create linked note requires xovi-message-broker and a compatible rm-librarian extension."
+                    );
+                    return;
+                }
+
+                var check = linkedNoteCheckLibrarian(broker);
+                if (!check.ok) {
+                    linkedNoteReportError(check.reason, check.message);
+                    return;
+                }
+
+                var nowMs = Date.now();
+                var token = ++_linkedNoteCreateSeq;
+                var op = {
+                    token: token,
+                    phase: "reading_parent",
+                    sourceDocId: sourceDocId,
+                    sourceViewGeneration: linkViewGeneration,
+                    sourcePage: currentPage,
+                    sourcePageId: sourcePageId,
+                    sourceAnchor: normalizedAnchor,
+                    parentId: "",
+                    tempTitle: "",
+                    finalTitle: "Linked note",
+                    startedAtMs: nowMs,
+                    deadlineMs: nowMs + linkedNoteCreateTimeoutMs,
+                    targetDocId: "",
+                    notebookRequested: false,
+                    renameRequested: false,
+                    renameConfirmed: false,
+                    targetPageKey: "",
+                    attempts: 0,
+                    waitingAsync: true
+                };
+                _linkedNoteCreateOp = op;
+                linkedNoteArmDeadline(op);
+
+                linkedNoteReadJsonObjectAsync(linkedNoteMetadataPath(op.sourceDocId), function (meta) {
+                    if (!linkedNoteIsOpCurrent(op)) return;
+                    op.waitingAsync = false;
+                    if (Date.now() > op.deadlineMs) {
+                        linkedNoteFailOp(op, op.phase + "-timeout", linkedNoteTimeoutMessage(op));
+                        return;
+                    }
+                    if (!meta || typeof meta.parent !== "string") {
+                        linkedNoteFailOp(
+                            op,
+                            "source-metadata-unreadable",
+                            "Could not read this notebook's folder metadata. No linked note was created."
+                        );
+                        return;
+                    }
+                    var rawParent = meta.parent.trim();
+                    var parentLower = rawParent.toLowerCase();
+                    if (parentLower === "trash") {
+                        linkedNoteFailOp(
+                            op,
+                            "source-in-trash",
+                            "Cannot create a linked note from a notebook in Trash."
+                        );
+                        return;
+                    }
+                    if (rawParent !== "") {
+                        var normalizedParent = linkedNoteNormalizeUuid(rawParent);
+                        if (!normalizedParent) {
+                            linkedNoteFailOp(
+                                op,
+                                "invalid-parent-id",
+                                "Could not verify this notebook's parent folder. No linked note was created."
+                            );
+                            return;
+                        }
+                        op.parentId = normalizedParent;
+                    }
+
+                    var tempTitle = linkedNoteCreateTempTitle(op.token);
+                    if (!linkedNoteIsValidTempTitle(tempTitle)) {
+                        linkedNoteFailOp(
+                            op,
+                            "invalid-temp-title",
+                            "Could not generate a safe temporary title. No linked note was created."
+                        );
+                        return;
+                    }
+
+                    op.tempTitle = tempTitle;
+                    op.startedAtMs = Date.now();
+                    op.deadlineMs = op.startedAtMs + linkedNoteCreateTimeoutMs;
+                    linkedNoteArmDeadline(op);
+
+                    var createParams = op.parentId ? (op.tempTitle + "," + op.parentId) : op.tempTitle;
+                    var createReply = "";
+                    try {
+                        createReply = String(broker.sendSimpleSignal("createNotebook", createParams) || "").trim();
+                    } catch (error) {
+                        linkedNoteFailOp(
+                            op,
+                            "create-error",
+                            "rm-librarian did not confirm creating \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked."
+                        );
+                        return;
+                    }
+                    console.log("doc-links createLinkedNotebook librarian-create",
+                        "reply=" + createReply,
+                        "parentId=" + op.parentId,
+                        "tempTitle=" + op.tempTitle);
+
+                    if (createReply === "ok") {
+                        op.notebookRequested = true;
+                        op.phase = "looking_up";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
+                        return;
+                    }
+                    var directUuid = linkedNoteNormalizeUuid(createReply);
+                    if (directUuid) {
+                        op.notebookRequested = true;
+                        op.targetDocId = directUuid;
+                        op.phase = "verifying_created";
+                        op.attempts = 0;
+                        linkedNoteSchedulePoll(op);
+                        return;
+                    }
+                    if (!createReply) {
+                        linkedNoteFailOp(
+                            op,
+                            "create-no-response",
+                            "rm-librarian did not confirm creating \"" + op.tempTitle + "\". If it appears in your library, it was left unlinked."
+                        );
+                        return;
+                    }
+                    if (createReply.indexOf("ERROR:") === 0) {
+                        linkedNoteFailOp(
+                            op,
+                            "create-rejected",
+                            "rm-librarian rejected notebook creation (" + createReply + "). No linked note was created."
+                        );
+                        return;
+                    }
+                    linkedNoteFailOp(
+                        op,
+                        "create-unexpected",
+                        "rm-librarian returned an unexpected reply while creating \"" + op.tempTitle + "\" (" + createReply + "). If it appears in your library, it was left unlinked."
+                    );
+                });
+            }
+
+            function tocCanMove(index, offset) {
+                if (!document || tocLoading || !root.tocModel) return false;
+                var entry = root.tocModel[index];
+                var neighbor = root.tocModel[index + offset];
+                return !!(entry && neighbor && neighbor.entryKind !== "last_doc" &&
+                    (entry.pageId?.startsWith("toc:") || entry.pageId?.startsWith("xref:")) &&
+                    (entry.isCrossDoc || neighbor.isCrossDoc || entry.page === neighbor.page));
+            }
+
+            function tocMoveEntry(pageId, offset) {
+                if (!root.tocModel) return;
+                var rows = root.tocModel.slice();
+                var index = rows.findIndex(row => row.pageId === pageId);
+                if (!tocCanMove(index, offset)) return;
+                rows.splice(index + offset, 0, rows.splice(index, 1)[0]);
+                var previous = null;
+                for (var row of rows) {
+                    if (row.entryKind === "last_doc") continue;
+                    if (row.pageId.startsWith("toc:") || row.pageId.startsWith("xref:"))
+                        tocEntries[row.pageId].afterEntry = previous;
+                    previous = row.orderKey || row.pageId;
+                }
+                tocEntriesChanged();
+            }
+        }
+
+        REBUILD tocLoadEntries
+            LOCATE BEFORE { ~&214622607920&~ loadingId = ~&7712934851008712&~.~&5972374&~; }
+            INSERT { var loadGeneration = linkViewGeneration; }
+            LOCATE BEFORE { ~&5972376&~ (!~&7712934851008712&~ || ~&7712934851008712&~.~&5972374&~ !== loadingId) }
+            REMOVE LOCATED
+            INSERT { ~&5972376&~ (loadGeneration !== linkViewGeneration || !~&7712934851008712&~ || ~&7712934851008712&~.~&5972374&~ !== loadingId) }
+            LOCATE BEFORE { _tocCrossDocErrorLoader.xrefKey = xrefKey; }
+            INSERT { if (loadGeneration !== linkViewGeneration || !~&7712934851008712&~) ~&7083121450889&~; }
+        END REBUILD
+
+        REBUILD tocAddEntry
+            LOCATE BEFORE { ~&5972376&~ (~&214624950331&~.~&6504167078&~ !== ~&254550717068498203&~ && ~&214624950331&~.~&6504167078&~ <= ~&6504167078&~) }
+            INSERT { if (~&214624950331&~.entryKind === "last_doc") ~&7712892661735406&~; }
+        END REBUILD
+
+        REBUILD tocDeleteEntry
+            LOCATE AFTER { ~&7082573250524&~ tocEntries[~&7083037950451&~]; }
+            INSERT { linkRemoveEntriesForXref(~&7083037950451&~); }
+        END REBUILD
+
+        REBUILD tocRenameEntry
+            LOCATE BEFORE { afterEntry: prevEntry?.~&7083037950451&~ || ~&6504117156&~ }
+            REMOVE LOCATED
+            INSERT { afterEntry: prevEntry && prevEntry.entryKind !== "last_doc" ? prevEntry.~&7083037950451&~ : ~&6504117156&~ }
+        END REBUILD
+
+        REBUILD tocAddCrossDocEntry
+            LOCATE BEFORE { ~&5972376&~ (~&214624950331&~.~&6504167078&~ !== ~&254550717068498203&~ && ~&214624950331&~.~&6504167078&~ > ~&477346483278306569&~) }
+            INSERT { if (~&214624950331&~.entryKind === "last_doc") ~&7712892661735406&~; }
+        END REBUILD
+
+        REBUILD tocNavigateToCrossDoc
+            LOCATE BEFORE { _crossDocBackTarget = }
+            REMOVE UNTIL { ~&254540341572282132&~.~&9497240032101537789&~(~&214624950331&~, ~&8399923449456665295&~); }
+            REMOVE LOCATED
+            INSERT {
+                var source = {docId: ~&7712934851008712&~.~&5972374&~, docName: ~&7712934851008712&~.~&505890565057603928&~,
+                              pageKey: ~&7712934851008712&~.~&254533375641282938&~(~&477346483278306569&~)};
+                var stack = activeLinkBackStack.slice();
+                var last = stack[stack.length - 1];
+                if (!last || last.docId !== source.docId || last.pageKey !== source.pageKey)
+                    stack.push(source);
+                ~&254540341572282132&~.pendingLinkVisit = {docId: targetDocId, pageKey: targetPageKey,
+                    stack: stack.slice(-32), source: source, priorStack: activeLinkBackStack, xrefKey: xrefKey};
+                ~&254540341572282132&~.~&9497240032101537789&~(~&214624950331&~, 0);
+            }
+        END REBUILD
+
+        REBUILD tocBuildModel
+            LOCATE AFTER { baseEntries.~&6504290513&~((~&180970&~, ~&180971&~) => ~&180970&~.~&6504167078&~ - ~&180971&~.~&6504167078&~); }
+            INSERT {
+                var occurrences = {};
+                for (var base of baseEntries) {
+                    var occurrence = occurrences[base.~&7083037950451&~] || 0;
+                    if (occurrence) base.orderKey = "row:" + occurrence + ":" + base.~&7083037950451&~;
+                    occurrences[base.~&7083037950451&~] = occurrence + 1;
+                }
+            }
+            LOCATE BEFORE { ~&214622607920&~ afterIndex = ~&7083121414760&~.~&254529420688331106&~(~&180974&~ => String(~&180974&~.~&7083037950451&~) === String(~&214624950331&~.afterEntry)); }
+            REMOVE LOCATED
+            INSERT { ~&214622607920&~ afterIndex = ~&7083121414760&~.~&254529420688331106&~(~&180974&~ => String(~&180974&~.orderKey || ~&180974&~.~&7083037950451&~) === String(~&214624950331&~.afterEntry)); }
+            LOCATE BEFORE { _tocModelRebuilding = ~&6504329801&~; }
+            INSERT { if (lastDocAvailable) ~&7083121414760&~.~&233747232838730&~(lastDocBuildSidebarEntry()); }
+            LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => { _tocModelRebuilding = ~&214625660372&~; }); }
+            REMOVE LOCATED
+            INSERT {
+                var generation = linkViewGeneration;
+                ~&5971598&~.~&254524858248187773&~(() => { if (generation === linkViewGeneration) _tocModelRebuilding = ~&214625660372&~; });
+            }
+        END REBUILD
+
+        REBUILD tocTryShowPendingCrossDoc
+            LOCATE BEFORE ALL
+            INSERT { if (!~&7712934851008712&~ || (~&254540341572282132&~.pendingNewCrossDocEntry && ~&254540341572282132&~.pendingNewCrossDocEntry.sourceDocId !== ~&7712934851008712&~.~&5972374&~)) ~&7083121450889&~; }
+            LOCATE AFTER { ~&214622607920&~ ~&233740417207246&~ = ~&254540341572282132&~.pendingNewCrossDocEntry; }
+            INSERT {
+                if (~&233740417207246&~.sourceDocId && ~&7712934851008712&~ && String(~&233740417207246&~.sourceDocId) !== String(~&7712934851008712&~.~&5972374&~ || "")) {
+                    ~&7083121450889&~;
+                }
+            }
+            LOCATE BEFORE { _newCrossDocXrefKey = ~&197090674&~; }
+            INSERT { linkAddEntryFromPending(~&233740417207246&~, ~&197090674&~); }
+        END REBUILD
+
+        REBUILD tocStartCrossDocSelection
+            INSERT ARGUMENT sourceAnchor AT 0
+            LOCATE AFTER { ~&5972376&~ (!~&7712934851008712&~) ~&7083121450889&~; }
+            INSERT {
+                var normalizedSourceAnchor = linkNormalizeAnchor(sourceAnchor);
+                console.log("doc-links startCrossDoc",
+                    "docId=" + ~&7712934851008712&~.~&5972374&~,
+                    "page=" + ~&15793094956877902211&~.~&477346483278306569&~,
+                    "pageId=" + (~&3321486226208410902&~ || (~&7712934851008712&~ ? ~&7712934851008712&~.~&254533375641282938&~(~&477346483278306569&~) : "")),
+                    "anchor=" + (normalizedSourceAnchor ? [normalizedSourceAnchor.x, normalizedSourceAnchor.y, normalizedSourceAnchor.w, normalizedSourceAnchor.h].join(",") : "null"));
+            }
+            LOCATE BEFORE { sourcePage: ~&15793094956877902211&~.~&477346483278306569&~ }
+            REMOVE LOCATED
+            INSERT {
+                sourcePage: ~&15793094956877902211&~.~&477346483278306569&~,
+                sourcePageId: ~&3321486226208410902&~ || (~&7712934851008712&~ ? ~&7712934851008712&~.~&254533375641282938&~(~&477346483278306569&~) : ""),
+                backStack: activeLinkBackStack.slice(),
+                sourceAnchor: normalizedSourceAnchor
+            }
+        END REBUILD
+
+        REBUILD tocCompleteCrossDocSelection
+            LOCATE AFTER { ~&214622607920&~ sourcePage = selectionState.sourcePage; }
+            INSERT {
+                ~&214622607920&~ sourcePageId = selectionState.sourcePageId || "";
+                ~&214622607920&~ sourceAnchor = selectionState.sourceAnchor || ~&6504117156&~;
+                console.log("doc-links completeCrossDoc",
+                    "sourceDocId=" + sourceDocId,
+                    "targetDocId=" + targetDocId,
+                    "targetPageKey=" + targetPageKey,
+                    "sourcePageId=" + sourcePageId,
+                    "hasAnchor=" + !!sourceAnchor);
+            }
+            LOCATE BEFORE { targetDocId: targetDocId, }
+            INSERT { sourceDocId: sourceDocId, }
+            LOCATE BEFORE { sourcePage: sourcePage }
+            REMOVE LOCATED
+            INSERT {
+                sourcePage: sourcePage,
+                sourcePageId: sourcePageId,
+                sourceAnchor: sourceAnchor
+            }
+            LOCATE BEFORE { ~&254540341572282132&~.~&9497240032101537789&~(sourceEntry, sourcePage); }
+            INSERT { ~&254540341572282132&~.pendingLinkVisit = {docId: sourceDocId, stack: selectionState.backStack}; }
+        END REBUILD
+
+        REBUILD [[13184053911240945935]]
+            LOCATE BEFORE { ~&5972376&~ (!!~&7712934851008712&~) }
+            INSERT {
+                _tocLoadingDocId = "";
+                _tocModelRebuilding = ~&214625660372&~;
+                _closeAfterCrossDocSave = ~&214625660372&~;
+                ++linkViewGeneration;
+                linkedNoteCancelOnDocumentChange();
+                var generation = linkViewGeneration;
+                var visit = ~&254540341572282132&~.pendingLinkVisit;
+                ~&254540341572282132&~.pendingLinkVisit = ~&6504117156&~;
+                if (!~&7712934851008712&~ || !visit || visit.docId !== ~&7712934851008712&~.~&5972374&~) visit = ~&6504117156&~;
+                activeLinkBackStack = visit ? visit.stack : [];
+                _pendingPageDeletedXref = visit && visit.deletedXref || "";
+                _newCrossDocXrefKey = "";
+                if (!~&7712934851008712&~ || ~&254540341572282132&~.pendingNewCrossDocEntry?.sourceDocId !== ~&7712934851008712&~.~&5972374&~)
+                    ~&254540341572282132&~.pendingNewCrossDocEntry = ~&6504117156&~;
+                if (!~&7712934851008712&~) {
+                    linkLoadEntries();
+                    ~&7083121450889&~;
+                }
+            }
+            LOCATE AFTER { tocLoadEntries(); }
+            INSERT { linkLoadEntries(); }
+            LOCATE BEFORE { ~&5972376&~ (_pendingCrossDocPageId) }
+            REMOVE LOCATED
+            INSERT { if (visit && visit.pageKey !== ~&254550717068498203&~) }
+            LOCATE BEFORE { ~&214622607920&~ ~&7083037950451&~ = _pendingCrossDocPageId; }
+            REMOVE UNTIL { ~&5971598&~.~&254524858248187773&~ }
+            INSERT {
+                var ~&7083037950451&~ = String(visit.pageKey);
+                var backTarget = visit.source;
+                var xrefKey = visit.xrefKey;
+            }
+            LOCATE BEFORE { ~&197091758&~ ~&8400109567677966701&~ = -1; }
+            INSERT { if (generation !== linkViewGeneration || !~&7712934851008712&~ || ~&254540341572282132&~.pendingLinkVisit) ~&7083121450889&~; }
+            LOCATE BEFORE { ~&6503784146&~ { ~&8400109567677966701&~ = ~&7712934851008712&~.~&254543134822321786&~(~&7083037950451&~); } }
+            REMOVE LOCATED
+            INSERT {
+                else if (/^[0-9]+$/.test(~&7083037950451&~)) {
+                    ~&8400109567677966701&~ = Number(~&7083037950451&~);
+                } else {
+                    ~&8400109567677966701&~ = ~&7712934851008712&~.~&254543134822321786&~(~&7083037950451&~);
+                }
+            }
+            LOCATE BEFORE {
+                _pendingPageDeletedXref = xrefKey;
+                _pendingCrossDocPageId = backTarget.pageKey;
+            }
+            REMOVE LOCATED
+            INSERT {
+                ~&254540341572282132&~.pendingLinkVisit = {docId: backTarget.docId, pageKey: backTarget.pageKey,
+                    stack: visit.priorStack, deletedXref: xrefKey};
+            }
+            LOCATE BEFORE {
+                ~&214622607920&~ ~&214624950331&~ = ~&233694067165438&~.~&8399431778896295215&~(backTarget.docId);
+                ~&5972376&~ (~&214624950331&~) {
+                    _pendingCrossDocPageId = backTarget.pageKey;
+                    ~&254540341572282132&~.~&9497240032101537789&~(~&214624950331&~, 0);
+                }
+            }
+            REMOVE LOCATED
+            INSERT {
+                if (generation === linkViewGeneration && ~&7712934851008712&~ && !~&254540341572282132&~.pendingLinkVisit)
+                    ~&15793094956877902211&~.tocNavigateBackFromLinkedDoc();
+            }
+        END REBUILD
+
+        TRAVERSE [[428051690305612204]][.[[7083194890448]]=[[7712934851008712]]]
+            ASSERT [[1576309469129240203]]
+            REBUILD [[1576309469129240203]]
+                LOCATE AFTER { ~&15793094956877902211&~.tocRevalidateEntries(); }
+                INSERT { ~&15793094956877902211&~.linkRevalidateEntries(); }
+            END REBUILD
+        END TRAVERSE
+
+        TRAVERSE [[428051690305612204]][.[[7083194890448]]=[[214637513689]]]
+            ASSERT [[13733777459642361598]]
+            REBUILD [[13733777459642361598]]
+                LOCATE AFTER { tocLoadEntries(); }
+                INSERT { linkLoadEntries(); }
+            END REBUILD
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT [[4530443761526121003]]
+    TRAVERSE [[8397788359424131273]]
+        ASSERT tocFromToolbar
+        LOCATE BEFORE _pendingEditPageId
+        INSERT {
+            property int _pendingEditGeneration: -1
+        }
+
+        REBUILD tocStartEditingEntry
+            LOCATE BEFORE { _pendingEditPageId = ~&7083037950451&~; }
+            INSERT { _pendingEditGeneration = ~&15793094956877902211&~.linkViewGeneration; }
+        END REBUILD
+
+        TRAVERSE [[428051690305612204]][.[[7083194890448]]=[[13155146558357480555.6503936152]]]
+            ASSERT onTocRenameEntry
+            REBUILD onTocRenameEntry
+                LOCATE BEFORE ALL
+                INSERT { var generation = ~&15793094956877902211&~.linkViewGeneration; }
+                LOCATE BEFORE { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~) }
+                INSERT { if (generation !== ~&15793094956877902211&~.linkViewGeneration) ~&7083121450889&~; }
+            END REBUILD
+            REBUILD onTocSetLevel
+                LOCATE BEFORE ALL
+                INSERT { var generation = ~&15793094956877902211&~.linkViewGeneration; }
+                LOCATE BEFORE { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~) }
+                INSERT { if (generation !== ~&15793094956877902211&~.linkViewGeneration) ~&7083121450889&~; }
+            END REBUILD
+            REBUILD onTocMoveUp
+                LOCATE BEFORE ALL
+                INSERT { var generation = ~&15793094956877902211&~.linkViewGeneration; }
+                LOCATE BEFORE { ~&15793094956877902211&~.tocMoveEntryUp(~&7083037950451&~); }
+                REMOVE LOCATED
+                INSERT { ~&15793094956877902211&~.tocMoveEntry(~&7083037950451&~, -1); }
+                LOCATE BEFORE { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~) }
+                INSERT { if (generation !== ~&15793094956877902211&~.linkViewGeneration) ~&7083121450889&~; }
+            END REBUILD
+            REBUILD onTocMoveDown
+                LOCATE BEFORE ALL
+                INSERT { var generation = ~&15793094956877902211&~.linkViewGeneration; }
+                LOCATE BEFORE { ~&15793094956877902211&~.tocMoveEntryDown(~&7083037950451&~); }
+                REMOVE LOCATED
+                INSERT { ~&15793094956877902211&~.tocMoveEntry(~&7083037950451&~, 1); }
+                LOCATE BEFORE { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~?.~&6504391364&~) }
+                INSERT { if (generation !== ~&15793094956877902211&~.linkViewGeneration) ~&7083121450889&~; }
+            END REBUILD
+        END TRAVERSE
+
+        TRAVERSE [[428051690305612204]][.[[7083194890448]]=[[13155146558357480555]]]
+            ASSERT onItemChanged
+            REBUILD onItemChanged
+                LOCATE BEFORE { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~ && ~&214637513689&~._pendingEditPageId) }
+                REMOVE LOCATED
+                INSERT { ~&5972376&~ (~&13155146558357480555&~.~&6503936152&~ && ~&214637513689&~._pendingEditPageId && ~&214637513689&~._pendingEditGeneration === ~&15793094956877902211&~.linkViewGeneration) }
+            END REBUILD
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT [[6554413872610298131]]
+    TRAVERSE [[8397788359424131273]]#[[15225781669996973588]]
+        ASSERT editingPageId
+
+        TRAVERSE [[428051690305612204]][.[[7083194890448]]=[[5971598.486208409901236410]]]
+            ASSERT onKeyboardRectangleChanged
+            REBUILD onKeyboardRectangleChanged
+                LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => ~&15225781669996973588&~.tocScrollEditingIntoView()); }
+                REMOVE LOCATED
+                INSERT {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
+                    var sidebar = ~&15225781669996973588&~;
+                    var key = sidebar.editingPageId;
+                    ~&5971598&~.~&254524858248187773&~(() => {
+                        if (sidebar && generation === ~&15793094956877902211&~.linkViewGeneration && sidebar.editingPageId === key)
+                            sidebar.tocScrollEditingIntoView();
+                    });
+                }
+            END REBUILD
+        END TRAVERSE
+
+        TRAVERSE [[17555155952404031931]] > [[7711904883727328]]#[[15680802033737085648]] > [[254501108490678590]]:[[7712922269353028]]#tocDelegate
+            ASSERT canMoveUp
+
+            LOCATE BEFORE [[8399923449651343933]]
+            INSERT {
+                readonly property ~&7083178290016&~ entryKind: ~&254539508423767444&~.entryKind || "toc"
+            }
+
+            REPLACE [[8399923449651343933]] WITH {
+                readonly property ~&7083178290016&~ ~&8399923449651343933&~: (entryKind === "last_doc" || isCrossDoc || ~&254539508423767444&~.~&6504167078&~ < 0)
+                    ? ""
+                    : (~&254539508423767444&~.~&6504167078&~ + 1).~&7713616118928163&~()
+            }
+
+            LOCATE AFTER isBroken
+            INSERT {
+                readonly property ~&6503679477&~ isLastDocEntry: entryKind === "last_doc"
+            }
+
+            REPLACE canMoveUp WITH {
+                readonly property ~&6503679477&~ canMoveUp: ~&15793094956877902211&~.tocCanMove(~&214629676161&~, -1)
+            }
+
+            REPLACE canMoveDown WITH {
+                readonly property ~&6503679477&~ canMoveDown: ~&15793094956877902211&~.tocCanMove(~&214629676161&~, 1)
+            }
+
+            LOCATE AFTER canMoveDown
+            INSERT {
+                function focusEditorLater() {
+                    var generation = ~&15793094956877902211&~.linkViewGeneration;
+                    var key = entryPageId;
+                    var editor = ~&254540329757414234&~;
+                    ~&5971598&~.~&254524858248187773&~(() => {
+                        if (editor && generation === ~&15793094956877902211&~.linkViewGeneration && isEditing && entryPageId === key)
+                            editor.~&9186019576827190292&~();
+                    });
+                }
+
+                function activateEntry() {
+                    ~&5972376&~ (tocDelegate.isLastDocEntry) {
+                        ~&15793094956877902211&~.lastDocOpenPreviousDocument();
+                    } ~&6503784146&~ ~&5972376&~ (tocDelegate.isCrossDoc) {
+                        ~&15793094956877902211&~.tocNavigateToCrossDoc(
+                            entryPageId,
+                            ~&254539508423767444&~.targetDocId,
+                            ~&254539508423767444&~.targetPageKey);
+                    } ~&6503784146&~ {
+                        ~&15225781669996973588&~.~&13277909919941986047&~(~&254539508423767444&~.~&6504167078&~);
+                    }
+                }
+            }
+
+            REBUILD onIsEditingChanged
+                LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~()); }
+                REMOVE LOCATED
+                INSERT { tocDelegate.focusEditorLater(); }
+            END REBUILD
+
+            REBUILD [[254480451320573660.495334332051582499]]
+                LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~()); }
+                REMOVE LOCATED
+                INSERT { tocDelegate.focusEditorLater(); }
+            END REBUILD
+
+            REBUILD ListView.onReused
+                LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~()); }
+                REMOVE LOCATED
+                INSERT { tocDelegate.focusEditorLater(); }
+            END REBUILD
+
+            TRAVERSE [[254501558939456351]] > [[3313440495918644137]]#nameLabel > [[254494525842443467]]
+                REBUILD [[254542236275632405]]
+                    LOCATE BEFORE {
+                        ~&5972376&~ (tocDelegate.isCrossDoc) {
+                            ~&15793094956877902211&~.tocNavigateToCrossDoc(
+                                entryPageId,
+                                ~&254539508423767444&~.targetDocId,
+                                ~&254539508423767444&~.targetPageKey);
+                        } ~&6503784146&~ {
+                            ~&15225781669996973588&~.~&13277909919941986047&~(~&254539508423767444&~.~&6504167078&~);
+                        }
+                    }
+                    REMOVE LOCATED
+                    INSERT { tocDelegate.activateEntry(); }
+                END REBUILD
+
+                REBUILD [[383135108587212173]]
+                    LOCATE BEFORE { ~&5971598&~.~&254524858248187773&~(() => ~&254540329757414234&~.~&9186019576827190292&~()); }
+                    REMOVE LOCATED
+                    INSERT { tocDelegate.focusEditorLater(); }
+                END REBUILD
+            END TRAVERSE
+
+            TRAVERSE [[254501558939456351]] > [[17480428514224686268]]#[[254540329757414234]]
+                REBUILD [[18319773372398057328]]
+                    LOCATE BEFORE { ~&5972376&~ (~&15793094956877902211&~._tocModelRebuilding) }
+                    INSERT {
+                        var generation = ~&15793094956877902211&~.linkViewGeneration;
+                        var editor = ~&254540329757414234&~;
+                        var key = entryPageId;
+                    }
+                    LOCATE BEFORE { ~&5972376&~ (~&15225781669996973588&~.editingPageId === entryPageId) }
+                    INSERT { if (!editor || generation !== ~&15793094956877902211&~.linkViewGeneration || key !== entryPageId) ~&7083121450889&~; }
+                    LOCATE BEFORE { ~&5972376&~ (~&254540329757414234&~.~&473450369389093477&~ || !tocDelegate.isEditing) ~&7083121450889&~; }
+                    INSERT { if (!editor || generation !== ~&15793094956877902211&~.linkViewGeneration || key !== entryPageId) ~&7083121450889&~; }
+                END REBUILD
+            END TRAVERSE
+
+            TRAVERSE [[254494525842443467]]
+                ASSERT [[254542236275632405]]
+                REBUILD [[254542236275632405]]
+                    LOCATE BEFORE { ~&15225781669996973588&~.~&13277909919941986047&~(~&254539508423767444&~.~&6504167078&~); }
+                    REMOVE LOCATED
+                    INSERT { tocDelegate.activateEntry(); }
+                END REBUILD
+            END TRAVERSE
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT [[8850026134298937527]]
+    TRAVERSE [[8397993708429497603]]
+        ASSERT crossDocTocSelection
+        LOCATE AFTER pendingNewCrossDocEntry
+        INSERT {
+            property var pendingLinkVisit: ~&6504117156&~
+        }
+
+        REBUILD cancelCrossDocTocSelection
+            LOCATE BEFORE { ~&5972376&~ (crossDocTocSelection && ~&15793094956877902211&~.~&6503936152&~) }
+            REMOVE UNTIL END
+            INSERT {
+                var selection = crossDocTocSelection;
+                crossDocTocSelection = ~&6504117156&~;
+                if (!selection) ~&7083121450889&~;
+                var ~&214624950331&~ = ~&233694067165438&~.~&8399431778896295215&~(selection.sourceDocId);
+                if (!~&214624950331&~) ~&7083121450889&~;
+                pendingLinkVisit = {docId: selection.sourceDocId, stack: selection.backStack};
+                ~&254540341572282132&~.~&9497240032101537789&~(~&214624950331&~, selection.sourcePage);
+            }
+        END REBUILD
+    END TRAVERSE
+END AFFECT
+
+AFFECT [[11806562588218124596]]
+TRAVERSE ?#[[6504254477]]
+LOCATE AFTER ALL
+INSERT {
+    readonly property bool linkBackGestureAvailable: !!~&15793094956877902211&~.activeLinkBackTarget
+    readonly property string linkBackChipText: !!~&15793094956877902211&~.activeLinkBackTarget
+        ? ("← Back to " + (~&15793094956877902211&~.activeLinkBackTarget.docName || ~&6504222003&~("previous page"))
+            + (~&15793094956877902211&~.activeLinkBackDepth > 1 ? " · " + ~&15793094956877902211&~.activeLinkBackDepth : ""))
+        : ""
+    function navigateBackFromLinkedDoc() {
+        ~&15793094956877902211&~.tocNavigateBackFromLinkedDoc();
+    }
+
+    property int linkMarkerViewportRevision: 0
+    readonly property var _linkMarkerDocumentHost: linkFindDocumentHost()
+    readonly property bool hasViewportTrackedLinkMarkers: {
+        var markers = ~&15793094956877902211&~.currentPageLinkMarkers || [];
+        for (var index = 0; index < markers.length; index++) {
+            if (markers[index] && markers[index].anchorSpace === "page") {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function linkFindDocumentHost() {
+        var item = ~&6504254477&~;
+        while (item) {
+            if (item.documentLoaded !== undefined || item.notePage !== undefined) {
+                return item;
+            }
+            item = item.parent;
+        }
+        return null;
+    }
+
+    function linkValidBounds(rect, allowLine) {
+        return !!rect && isFinite(rect.x) && isFinite(rect.y)
+            && isFinite(rect.width) && isFinite(rect.height)
+            && (allowLine ? (rect.width >= 0 && rect.height >= 0 && (rect.width > 0 || rect.height > 0))
+                          : (rect.width > 0 && rect.height > 0));
+    }
+
+    readonly property var linkPageBounds: {
+        var scene = ~&6504254477&~.controller;
+        var host = _linkMarkerDocumentHost;
+        if (!scene || (host && (host.documentLoaded === false
+                || (host.notePage !== undefined && !host.notePage)))) return null;
+        if (linkValidBounds(scene.paperNoteBounds)) return scene.paperNoteBounds;
+        return host && linkValidBounds(scene.boundingRect) ? scene.boundingRect : null;
+    }
+
+    function invalidateLinkMarkerViewport() {
+        linkMarkerViewportRevision = (linkMarkerViewportRevision + 1) % 1000000;
+    }
+
+    Connections {
+        target: ~&6504254477&~
+        ignoreUnknownSignals: true
+        function onWidthChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onHeightChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onScaleChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onContentXChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onContentYChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onVisibleAreaChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onViewportRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onZoomChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onTransformChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onControllerChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    Connections {
+        target: ~&6504254477&~ && ~&6504254477&~.controller ? ~&6504254477&~.controller : null
+        ignoreUnknownSignals: true
+        function onPaperNoteBoundsChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onBoundingRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onViewportRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onSceneRectChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onScaleChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onZoomChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onTransformChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onDocumentLoadedChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onNotePageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    Connections {
+        target: ~&6504254477&~._linkMarkerDocumentHost
+        ignoreUnknownSignals: true
+        function onDocumentLoadedChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onNotePageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    Connections {
+        target: ~&15793094956877902211&~
+        ignoreUnknownSignals: true
+        function onCurrentPageLinkMarkersChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onCurrentPageIdChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onCurrentPageChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+        function onDocumentChanged() { ~&6504254477&~.invalidateLinkMarkerViewport(); }
+    }
+
+    function linkViewportGesture(down) {
+        viewportSettle.stop();
+        if (down || !hasViewportTrackedLinkMarkers) return;
+        Qt.callLater(~&6504254477&~.invalidateLinkMarkerViewport);
+        if (viewportSettle.sample()) viewportSettle.start();
+    }
+
+    Timer {
+        id: viewportSettle
+        interval: 80
+        repeat: false
+        property point origin
+        property point unit
+        function sample() {
+            var view = ~&6504254477&~;
+            if (!view.visible || !view.hasViewportTrackedLinkMarkers || !view.linkPageBounds
+                    || !view.sceneToView || ~&254540341572282132&~.crossDocTocSelection) return false;
+            var a = view.sceneToView(Qt.point(0, 0));
+            var b = view.sceneToView(Qt.point(1, 1));
+            if (!a || !b || !isFinite(a.x) || !isFinite(a.y) || !isFinite(b.x) || !isFinite(b.y)) return false;
+            origin = a;
+            unit = b;
+            return true;
+        }
+        onTriggered: {
+            var a = Qt.point(origin.x, origin.y);
+            var b = Qt.point(unit.x, unit.y);
+            if (sample() && (origin.x !== a.x || origin.y !== a.y || unit.x !== b.x || unit.y !== b.y)) {
+                ~&6504254477&~.invalidateLinkMarkerViewport();
+                restart();
+            }
+        }
+    }
+
+    Item {
+        id: linkBackChip
+        visible: linkBackGestureAvailable && !~&254540341572282132&~.crossDocTocSelection
+        z: 1001
+        x: Math.max(18, Math.round(((parent ? parent.width : width) - width) / 2))
+        y: 24
+        width: Math.min(parent ? parent.width * 0.72 : 520, backChipLabel.implicitWidth + 52)
+        height: 42
+
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: "black"
+            opacity: 0.55
+            border.color: "white"
+            border.width: 1
+        }
+
+        Text {
+            id: backChipLabel
+            anchors.centerIn: parent
+            width: parent.width - 28
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: linkBackChipText
+            color: "white"
+            font.pixelSize: 22
+            font.bold: true
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: navigateBackFromLinkedDoc()
+        }
+    }
+
+    readonly property string linkStorageErrorText: ~&15793094956877902211&~.linkStorageError || ~&15793094956877902211&~.linkCreateError || ""
+
+    Item {
+        id: linkStorageErrorChip
+        visible: !!linkStorageErrorText && !~&254540341572282132&~.crossDocTocSelection
+        z: 1002
+        x: Math.max(18, Math.round(((parent ? parent.width : width) - width) / 2))
+        y: linkBackChip.visible ? 76 : 24
+        width: Math.min(parent ? parent.width * 0.85 : 640, linkStorageErrorLabel.implicitWidth + 52)
+        height: 44
+
+        Rectangle {
+            anchors.fill: parent
+            radius: height / 2
+            color: "black"
+            opacity: 0.88
+            border.color: "white"
+            border.width: 2
+        }
+
+        Text {
+            id: linkStorageErrorLabel
+            anchors.centerIn: parent
+            width: parent.width - 28
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            text: linkStorageErrorText
+            color: "white"
+            font.pixelSize: 20
+            font.bold: true
+        }
+
+        MouseArea {
+            anchors.fill: parent
+            onClicked: {
+                if (~&15793094956877902211&~.linkStorageError) {
+                    ~&15793094956877902211&~.linkClearStorageError();
+                } else {
+                    ~&15793094956877902211&~.linkClearCreateError();
+                }
+            }
+        }
+    }
+
+    Repeater {
+        id: sourceDocumentLinkMarkers
+        model: ~&15793094956877902211&~.currentPageLinkMarkers || []
+
+        delegate: Item {
+            property var marker: modelData
+            property string anchorSpace: marker && marker.anchorSpace === "page" ? "page" : "view"
+            readonly property bool baseMarkerVisible: !!marker && !!marker.targetDocId && !!marker.targetPageKey && !~&254540341572282132&~.crossDocTocSelection
+
+            readonly property bool markerPageTransformReady: {
+                var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
+                if (anchorSpace !== "page") {
+                    return true;
+                }
+                return !!parent && !!parent.sceneToView && !!parent.linkPageBounds;
+            }
+            readonly property bool markerAnchorInViewport: {
+                var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
+                var point = markerViewportPoint();
+                var minX = width * 0.35;
+                var maxX = parent ? parent.width - width * 0.65 : 0;
+                var minY = height * 0.5;
+                var maxY = parent ? parent.height - height * 0.5 : 0;
+                return !!point
+                    && isFinite(point.x)
+                    && isFinite(point.y)
+                    && (!parent || (point.x >= minX && point.x <= maxX && point.y >= minY && point.y <= maxY));
+            }
+            width: 28
+            height: 20
+            z: 1000
+            readonly property real markerGapX: Math.round(width * 0.35)
+            readonly property real markerLiftY: height * 0.25
+            visible: baseMarkerVisible && (anchorSpace !== "page" || (markerPageTransformReady && markerAnchorInViewport))
+
+            function markerViewPoint(anchorVerticalFactor) {
+                var preview = parent && parent.docLinksMovePreview;
+                var anchor = preview && marker && preview.key === marker.key ? preview.anchor : null;
+                var normalizedX = anchor ? anchor.x + anchor.w : marker.anchorX + marker.anchorW;
+                var normalizedY = anchor ? anchor.y + anchor.h * anchorVerticalFactor
+                    : marker.anchorY + marker.anchorH * anchorVerticalFactor;
+                var fallbackPoint = Qt.point(
+                    normalizedX * (parent ? parent.width : 0),
+                    normalizedY * (parent ? parent.height : 0)
+                );
+
+                if (anchorSpace !== "page" || !parent || !parent.controller || !parent.sceneToView) {
+                    return fallbackPoint;
+                }
+
+                var bounds = parent.linkPageBounds;
+                if (!bounds) {
+                    return null;
+                }
+
+                var scenePoint = Qt.point(
+                    bounds.x + (normalizedX * bounds.width),
+                    bounds.y + (normalizedY * bounds.height)
+                );
+                var viewPoint = parent.sceneToView(scenePoint);
+                if (!viewPoint || !isFinite(viewPoint.x) || !isFinite(viewPoint.y)) {
+                    return null;
+                }
+                return viewPoint;
+            }
+
+            function markerPlacementPoint() {
+                return markerViewPoint(0.0);
+            }
+
+            function markerViewportPoint() {
+                return markerViewPoint(0.5);
+            }
+
+            x: {
+                var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
+                var point = markerPlacementPoint();
+                var targetX = (point && isFinite(point.x) ? point.x : 0) + markerGapX;
+                return Math.max(0, Math.min(parent ? parent.width - width : 0, targetX));
+            }
+            y: {
+                var viewportRevision = parent ? parent.linkMarkerViewportRevision : 0;
+                var point = markerPlacementPoint();
+                var targetY = (point && isFinite(point.y) ? point.y : 0) - markerLiftY;
+                return Math.max(0, Math.min(parent ? parent.height - height : 0, targetY));
+            }
+
+            Rectangle {
+                anchors.fill: parent
+                radius: height / 2
+                color: "black"
+                opacity: 0.96
+                border.width: 0
+            }
+
+            Item {
+                anchors.centerIn: parent
+                width: 12
+                height: 12
+
+                Rectangle {
+                    x: 1.5
+                    y: 8.0
+                    width: 8.4
+                    height: 2.0
+                    radius: 1.0
+                    color: "white"
+                    rotation: -45
+                    transformOrigin: Item.Left
+                }
+
+                Rectangle {
+                    x: 7.1
+                    y: 1.5
+                    width: 2.0
+                    height: 4.6
+                    radius: 1.0
+                    color: "white"
+                }
+
+                Rectangle {
+                    x: 4.6
+                    y: 1.5
+                    width: 4.6
+                    height: 2.0
+                    radius: 1.0
+                    color: "white"
+                }
+            }
+
+            MouseArea {
+                anchors.fill: parent
+                onClicked: ~&15793094956877902211&~.linkNavigate(marker)
+            }
+        }
+    }
+}
+END TRAVERSE
+END AFFECT
