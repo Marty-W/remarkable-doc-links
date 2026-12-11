@@ -59,6 +59,7 @@ from doc_links_tablet import (  # noqa: E402
     sha256_local_file,
     validate_health_for_preflight,
     verify_backup_dir,
+    wait_for_broker_pipe_ready,
 )
 
 InstallError = TabletError
@@ -551,7 +552,9 @@ def _verify_post_activation(
     local_payloads: dict[str, LocalPayload] | None = None,
 ) -> TabletHealth:
     pre_start_pid = tx.get("pre_start_pid")
-    health = inspect_tablet_health(session, inventory)
+    health = wait_for_broker_pipe_ready(
+        session, inventory, inspect_tablet_health(session, inventory)
+    )
     if health.firmware not in inventory.supported_firmwares:
         raise ActivationError(
             f"Unsupported tablet firmware {health.firmware!r} after activation "
@@ -930,7 +933,9 @@ def _rollback_transaction(
                     check_no_start_in_flight(session)
                     check_unsafe_qmds_absent(session, inventory.unsafe_qmds, error_cls=ActivationError)
                     session.run_mutating(REMOTE_START_CMD, timeout=90)
-                    after = inspect_tablet_health(session, inventory)
+                    after = wait_for_broker_pipe_ready(
+                        session, inventory, inspect_tablet_health(session, inventory)
+                    )
                     if (
                         not after.xochitl_active
                         or after.xochitl_pid <= 0

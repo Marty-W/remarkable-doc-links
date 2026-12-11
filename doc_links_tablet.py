@@ -10,6 +10,7 @@ import secrets
 import shlex
 import socket
 import subprocess
+import time
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -689,6 +690,39 @@ def inspect_tablet_health(session: RemoteSession, inventory: ReleaseInventory) -
         broker_present=broker_present,
         librarian_present=librarian_present,
     )
+
+
+def wait_for_broker_pipe_ready(
+    session: RemoteSession,
+    inventory: ReleaseInventory,
+    health: TabletHealth,
+    *,
+    timeout_s: float | None = None,
+    poll_interval_s: float = 0.5,
+) -> TabletHealth:
+    if timeout_s is None:
+        raw = os.environ.get("DOC_LINKS_PIPE_WAIT_S", "10").strip()
+        try:
+            timeout_s = max(0.0, float(raw))
+        except ValueError:
+            timeout_s = 10.0
+
+    deadline = time.monotonic() + timeout_s
+    while (
+        health.xochitl_active
+        and health.xochitl_pid > 0
+        and health.xovi_state == "injected"
+        and health.broker_present
+        and not health.xovi_mb_pipe
+        and not health.unsafe_qmds_present
+        and time.monotonic() < deadline
+    ):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        time.sleep(min(poll_interval_s, remaining))
+        health = inspect_tablet_health(session, inventory)
+    return health
 
 
 def check_unsafe_qmds_absent(

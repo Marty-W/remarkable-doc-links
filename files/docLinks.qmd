@@ -1773,18 +1773,20 @@ AFFECT [[1224665461898798997]]
                 ++linkViewGeneration;
                 linkedNoteCancelOnDocumentChange();
                 var generation = linkViewGeneration;
-                var visit = ~&254540341572282132&~.pendingLinkVisit;
-                ~&254540341572282132&~.pendingLinkVisit = ~&6504117156&~;
-                if (!~&7712934851008712&~ || !visit || visit.docId !== ~&7712934851008712&~.~&5972374&~) visit = ~&6504117156&~;
-                activeLinkBackStack = visit ? visit.stack : [];
-                _pendingPageDeletedXref = visit && visit.deletedXref || "";
                 _newCrossDocXrefKey = "";
-                if (!~&7712934851008712&~ || ~&254540341572282132&~.pendingNewCrossDocEntry?.sourceDocId !== ~&7712934851008712&~.~&5972374&~)
-                    ~&254540341572282132&~.pendingNewCrossDocEntry = ~&6504117156&~;
                 if (!~&7712934851008712&~) {
+                    activeLinkBackStack = [];
+                    _pendingPageDeletedXref = "";
                     linkLoadEntries();
                     ~&7083121450889&~;
                 }
+                var visit = ~&254540341572282132&~.pendingLinkVisit;
+                ~&254540341572282132&~.pendingLinkVisit = ~&6504117156&~;
+                if (!visit || visit.docId !== ~&7712934851008712&~.~&5972374&~) visit = ~&6504117156&~;
+                activeLinkBackStack = visit ? visit.stack : [];
+                _pendingPageDeletedXref = visit && visit.deletedXref || "";
+                if (~&254540341572282132&~.pendingNewCrossDocEntry?.sourceDocId !== ~&7712934851008712&~.~&5972374&~)
+                    ~&254540341572282132&~.pendingNewCrossDocEntry = ~&6504117156&~;
             }
             LOCATE AFTER { tocLoadEntries(); }
             INSERT { linkLoadEntries(); }
