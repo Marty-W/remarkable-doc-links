@@ -76,14 +76,12 @@ def verify_inputs(
     if not isinstance(pinned_upstream, dict):
         raise ReleaseError("pinned_upstream must be an object")
 
-    # Verify pinned upstream entries are never declared bundled
     for dep_name, dep_info in pinned_upstream.items():
         if not isinstance(dep_info, dict):
             raise ReleaseError(f"Invalid pinned_upstream entry: {dep_name}")
         if dep_info.get("bundled") is not False:
             raise ReleaseError(f"Pinned upstream dependency {dep_name} must declare bundled=false")
 
-    # Verify files/ directory contains strictly the declared owned QMDs and zero forbidden files
     files_dir = root / "files"
     if not files_dir.is_dir():
         raise ReleaseError(f"Missing QMD directory: {files_dir}")
@@ -98,7 +96,6 @@ def verify_inputs(
 
     checksums: dict[str, str] = {}
 
-    # Check owned QMDs
     for qmd_name, meta in owned_qmds.items():
         if not isinstance(meta, dict) or "path" not in meta:
             raise ReleaseError(f"Invalid owned_qmds entry: {qmd_name}")
@@ -111,14 +108,12 @@ def verify_inputs(
             raise ReleaseError(f"Missing owned QMD: {src}")
         checksums[rel] = sha256_file(src)
 
-    # Check release files
     for rel in release_files:
         src = inputs_path if rel == "inputs.json" else root / str(rel)
         if not src.is_file():
             raise ReleaseError(f"Missing required release file: {src}")
         checksums[str(rel)] = sha256_file(src)
 
-    # Check license files against pinned sha256s
     for lic_key, lic_meta in licenses.items():
         if not isinstance(lic_meta, dict) or "path" not in lic_meta or "sha256" not in lic_meta:
             raise ReleaseError(f"Invalid license entry: {lic_key}")
@@ -132,7 +127,6 @@ def verify_inputs(
             raise ReleaseError(f"License checksum mismatch for {rel}: got {actual}, expected {expected}")
         checksums[rel] = actual
 
-    # Verify THIRD_PARTY.md cites pinned upstream Better ToC commit and rm-librarian version
     third_party_path = root / "THIRD_PARTY.md"
     third_party_text = third_party_path.read_text(encoding="utf-8")
     bt_info = pinned_upstream.get("betterToc.qmd", {})
@@ -145,7 +139,6 @@ def verify_inputs(
     if not lib_ver or lib_ver not in third_party_text:
         raise ReleaseError(f"THIRD_PARTY.md must cite pinned rm-librarian version {lib_ver}")
 
-    # Verify pinned upstream betterToc.qmd fixture sha256 when provided or present
     fixture_candidate: Path | None = None
     explicit_upstream = upstream_bettertoc is not None
     if upstream_bettertoc is not None:
@@ -218,7 +211,6 @@ def build_release(
         shutil.copy2(root / rel_str, dst)
         copied_paths.add(rel_str)
 
-    # Verify built tree contents and generate SHA256SUMS + release-manifest.json
     forbidden = list(manifest["forbidden_bundle_entries"])
     actual_rel_files = sorted(
         p.relative_to(release_root).as_posix()

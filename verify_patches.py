@@ -1,15 +1,4 @@
 #!/usr/bin/env python3
-"""Offline QMD patch applier and strict verifier for remarkable-doc-links.
-
-Applies .qmd patches in alphabetical order onto a QML tree using a hashtab,
-matching asivery/qmldiff semantics while failing closed on:
-- changed/tampered upstream betterToc.qmd (sha256 checked before and after)
-- missing or unresolvable hashes
-- missing AFFECT targets, missing TRAVERSE/ASSERT/child targets
-- ambiguous TRAVERSE/child targets (>=2 matches)
-- missing OR ambiguous REBUILD/REDEFINE substream matches (0 or >=2 matches)
-- unsafe REPLACE inside REBUILD in doc-links owned QMDs (asivery/qmldiff underflow)
-"""
 from __future__ import annotations
 
 import argparse
@@ -18,11 +7,21 @@ import json
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable
+from typing import Iterable, Literal, NamedTuple
 
 
 class PatchError(RuntimeError):
     pass
+
+
+TokKind = Literal["kw", "symkw", "ident", "num", "str", "sym", "ws", "nl", "comment"]
+DiffTokKind = Literal["kw", "ident", "str", "code", "sym"]
+PropOp = Literal["exists", "eq", "contains"]
+
+
+class SubstreamMatch(NamedTuple):
+    start: int
+    length: int
 
 
 QML_KEYWORDS = {
@@ -40,7 +39,7 @@ DIFF_KEYWORDS = {
 
 @dataclass
 class Tok:
-    kind: str  # kw, symkw, ident, num, str, sym, ws, nl, comment
+    kind: TokKind
     val: str
 
     def is_trivia(self) -> bool:
@@ -173,8 +172,6 @@ def sig_tokens(tokens: list[Tok]) -> list[Tok]:
     return [t for t in tokens if not t.is_trivia()]
 
 
-# --- QML AST ---
-
 @dataclass
 class QmlImport:
     name: str
@@ -208,7 +205,7 @@ class QmlFunction:
     name: str
     args: list[str]
     return_type: str | None
-    body_tokens: list[Tok]  # tokens inside { ... }
+    body_tokens: list[Tok]
 
 
 @dataclass
@@ -231,7 +228,7 @@ class QmlComponent:
 
 @dataclass
 class QmlObject:
-    name: str  # e.g. Rectangle or RM.ActionBar.Button
+    name: str
     children: list[object] = field(default_factory=list)
 
 
@@ -340,7 +337,7 @@ class QmlParser:
         return qf
 
     def parse_import(self) -> QmlImport:
-        self.next_sig()  # import
+        self.next_sig()
         first = self.peek()
         if first is None:
             raise PatchError("Unexpected EOF in import")
@@ -351,7 +348,6 @@ class QmlParser:
         version = None
         alias = None
         while self.pos < self.n:
-            # Stop at newline
             save = self.pos
             hit_nl = False
             while self.pos < self.n and self.tokens[self.pos].is_trivia():
@@ -445,7 +441,6 @@ class QmlParser:
         kw = self.next_sig()
         if kw.kind != "kw" or kw.val != "property":
             raise PatchError(f"Expected 'property', got {kw}")
-        # Check type: either `list<Type>` or dotted ident or `var`/`string`/etc.
         prop_type = self.read_dotted_ident()
         if self.peek() and self.peek().kind == "sym" and self.peek().val == "<":
             self.next_sig()
@@ -470,7 +465,7 @@ class QmlParser:
         return QmlProperty(name=name, prop_type=prop_type, modifiers=modifiers)
 
     def parse_function(self) -> QmlFunction:
-        self.next_sig()  # function
+        self.next_sig()
         name = self.next_sig().val
         arg_toks = self.read_balanced("(", ")")
         args_str = emit_tokens(arg_toks).strip()
@@ -483,7 +478,7 @@ class QmlParser:
         return QmlFunction(name=name, args=args, return_type=ret_type, body_tokens=body)
 
     def parse_signal(self) -> QmlSignal:
-        self.next_sig()  # signal
+        self.next_sig()
         name = self.next_sig().val
         args_toks = None
         if self.peek() and self.peek().kind == "sym" and self.peek().val == "(":
@@ -491,7 +486,7 @@ class QmlParser:
         return QmlSignal(name=name, args_tokens=args_toks)
 
     def parse_enum(self) -> QmlEnum:
-        self.next_sig()  # enum
+        self.next_sig()
         name = self.next_sig().val
         body = self.read_balanced("{", "}")
         text = emit_tokens(body).strip()
@@ -509,7 +504,7 @@ class QmlParser:
         return QmlEnum(name=name, values=values)
 
     def parse_component(self) -> QmlComponent:
-        self.next_sig()  # component
+        self.next_sig()
         name = self.next_sig().val
         colon = self.next_sig()
         if colon.kind != "sym" or colon.val != ":":
@@ -522,7 +517,6 @@ class QmlParser:
         return QmlAssignment(name=name, value_tokens=val_toks, value_object=val_obj)
 
     def _looks_like_object_value(self) -> bool:
-        """Return True if upcoming tokens are `DottedTypeName {` where last segment starts uppercase."""
         save = self.pos
         try:
             self.skip_trivia()
@@ -557,7 +551,6 @@ class QmlParser:
         return None, toks
 
     def _next_starts_new_member_after_nl(self, idx: int) -> bool:
-        """Check whether non-trivia token at idx begins a new QML object member."""
         n = self.n
         while idx < n and self.tokens[idx].is_trivia():
             idx += 1
@@ -569,7 +562,6 @@ class QmlParser:
         if t.kind == "kw" and t.val in ("property", "readonly", "required", "default", "function", "signal", "enum", "component"):
             return True
         if t.kind == "ident":
-            # Look ahead past dotted identifier
             j = idx + 1
             last_ident = t.val
             while True:
@@ -588,13 +580,11 @@ class QmlParser:
                 if self.tokens[j].val == "{":
                     return last_ident[0].isupper()
                 if self.tokens[j].val == ":":
-                    # Distinguish `prop: val` from ternary `? a : b`
                     return True
         return False
 
     def read_expression_tokens(self) -> list[Tok]:
         self.skip_trivia()
-        # Block expression `{ ... }`
         if self.pos < self.n and self.tokens[self.pos].kind == "sym" and self.tokens[self.pos].val == "{":
             open_tok = self.tokens[self.pos]
             inner = self.read_balanced("{", "}")
@@ -616,8 +606,6 @@ class QmlParser:
                     self.pos += 1
                     break
                 if t.kind == "nl":
-                    # Look ahead past trivia; continue expression if previous token expects continuation
-                    # or next token is a binary operator / `.` / `?` / `:`
                     j = self.pos + 1
                     while j < self.n and self.tokens[j].is_trivia():
                         j += 1
@@ -645,7 +633,6 @@ class QmlParser:
                     if self._next_starts_new_member_after_nl(j):
                         self.pos += 1
                         break
-                    # Check if we already have at least one sig token and next is on a new line
                     if last_sig is not None:
                         self.pos += 1
                         break
@@ -663,9 +650,14 @@ class QmlParser:
                 elif t.val == "}":
                     brace -= 1
                 elif t.val == "?" and paren == 0 and bracket == 0 and brace == 0:
-                    # Distinguish `?.` and `??` from ternary `?`
+                    prev_c = self.tokens[self.pos - 1] if self.pos > 0 else None
                     nxt_c = self.tokens[self.pos + 1] if self.pos + 1 < self.n else None
-                    if not (nxt_c and nxt_c.kind == "sym" and nxt_c.val in (".", "?")):
+                    is_nullish = (
+                        (prev_c is not None and prev_c.kind == "sym" and prev_c.val == "?")
+                        or (nxt_c is not None and nxt_c.kind == "sym" and nxt_c.val == "?")
+                    )
+                    is_optional_chain = nxt_c is not None and nxt_c.kind == "sym" and nxt_c.val == "."
+                    if not is_nullish and not is_optional_chain:
                         ternary_depth += 1
                 elif t.val == ":" and paren == 0 and bracket == 0 and brace == 0 and ternary_depth > 0:
                     ternary_depth -= 1
@@ -673,9 +665,7 @@ class QmlParser:
                 last_sig = t
             out.append(t)
             self.pos += 1
-            # If we just closed a top-level `{ ... }` that was part of an arrow function or expression
             if brace == 0 and paren == 0 and bracket == 0 and t.kind == "sym" and t.val == "}":
-                # Peek next sig token; if it's not continuation, stop
                 j = self.pos
                 while j < self.n and self.tokens[j].is_trivia():
                     j += 1
@@ -683,13 +673,10 @@ class QmlParser:
                     if j < self.n and self.tokens[j].val == ";":
                         self.pos = j + 1
                     break
-        # Trim trailing whitespace/newlines
         while out and out[-1].is_trivia():
             out.pop()
         return out
 
-
-# --- QML Emitter ---
 
 def emit_qml_object(obj: QmlObject, indent: int = 0) -> str:
     pad = "    " * indent
@@ -753,11 +740,9 @@ def emit_qml_file(qf: QmlFile) -> str:
     return "\n".join(parts) + "\n"
 
 
-# --- QMD Diff Parser ---
-
 @dataclass
 class DiffTok:
-    kind: str  # kw, ident, str, sym, code
+    kind: DiffTokKind
     val: str
     line: int
 
@@ -882,13 +867,20 @@ def lex_qmd(text: str, hashtab: dict[str, str]) -> list[DiffTok]:
 
 
 @dataclass
+class PropPredicate:
+    op: PropOp
+    value: str | None = None
+
+
+@dataclass
 class NodeSelector:
-    obj_type: str | None  # None for wildcard '?'
+    obj_type: str | None = None
+    wildcard: bool = False
     named: str | None = None
-    props: dict[str, tuple[str, str | None]] = field(default_factory=dict)  # prop -> (op: eq|contains|exists, val)
+    props: dict[str, PropPredicate] = field(default_factory=dict)
 
     def is_simple(self) -> bool:
-        return self.obj_type is not None and self.named is None and not self.props
+        return not self.wildcard and self.obj_type is not None and self.named is None and not self.props
 
 
 @dataclass
@@ -923,7 +915,7 @@ class QmdParser:
     def read_node(self) -> NodeSelector:
         t = self.next()
         if t.kind == "sym" and t.val == "?":
-            sel = NodeSelector(obj_type=None)
+            sel = NodeSelector(wildcard=True)
         elif t.kind == "ident":
             sel = NodeSelector(obj_type=t.val)
         else:
@@ -941,23 +933,23 @@ class QmdParser:
                 sel.named = self.next().val
             elif p.val == "#":
                 self.pos += 1
-                sel.props["id"] = ("eq", self.next().val)
+                sel.props["id"] = PropPredicate("eq", self.next().val)
             elif p.val == "!":
                 self.pos += 1
-                sel.props[self.next().val] = ("exists", None)
+                sel.props[self.next().val] = PropPredicate("exists")
             elif p.val == ".":
                 self.pos += 1
                 prop = self.next().val
                 op_tok = self.next()
                 if op_tok.kind == "sym" and op_tok.val == "=":
-                    sel.props[prop] = ("eq", self.next().val)
+                    sel.props[prop] = PropPredicate("eq", self.next().val)
                 elif op_tok.kind == "sym" and op_tok.val == "~":
-                    sel.props[prop] = ("contains", self.next().val)
+                    sel.props[prop] = PropPredicate("contains", self.next().val)
                 else:
                     raise PatchError(f"{self.source_name}:{op_tok.line}: expected '=' or '~', got {op_tok.val}")
             else:
                 break
-        if sel.obj_type is None and not sel.props and sel.named is None:
+        if sel.wildcard and not sel.props and sel.named is None:
             raise PatchError(f"{self.source_name}:{t.line}: wildcard selector requires specifiers")
         return sel
 
@@ -1111,32 +1103,30 @@ class QmdParser:
                 raise PatchError(f"{self.source_name}:{t.line}: unsupported rebuild instruction {t.val}")
 
 
-# --- AST Matching and Application ---
-
 def matches_object(obj: QmlObject, sel: NodeSelector, assigned_name: str | None) -> bool:
-    if sel.obj_type is not None and obj.name != sel.obj_type:
+    if not sel.wildcard and sel.obj_type is not None and obj.name != sel.obj_type:
         return False
     if sel.named is not None and assigned_name != sel.named:
         return False
-    for prop, (op, want) in sel.props.items():
+    for prop, pred in sel.props.items():
         matched = False
         for ch in obj.children:
             if isinstance(ch, QmlAssignment) and ch.name == prop:
                 val = assignment_str_value(ch)
-                if op == "exists":
+                if pred.op == "exists":
                     matched = True
-                elif op == "eq" and val == want:
+                elif pred.op == "eq" and val == pred.value:
                     matched = True
-                elif op == "contains" and val is not None and want is not None and want in val:
+                elif pred.op == "contains" and val is not None and pred.value is not None and pred.value in val:
                     matched = True
             elif isinstance(ch, QmlProperty) and ch.name == prop:
-                if op == "exists":
+                if pred.op == "exists":
                     matched = True
                 elif ch.default_tokens is not None:
                     val = "".join(t.val for t in ch.default_tokens if not t.is_trivia())
-                    if op == "eq" and val == want:
+                    if pred.op == "eq" and val == pred.value:
                         matched = True
-                    elif op == "contains" and want is not None and want in val:
+                    elif pred.op == "contains" and pred.value is not None and pred.value in val:
                         matched = True
         if not matched:
             return False
@@ -1161,7 +1151,7 @@ def locate_objects(roots: list[QmlObject], tree: list[NodeSelector]) -> list[Qml
                 if cand is None:
                     continue
                 assigned_name, obj = cand
-                if sel.obj_type is None:
+                if sel.wildcard:
                     # Wildcard: match directly and also descend recursively
                     if matches_object(obj, sel, assigned_name):
                         nxt.append(obj)
@@ -1191,17 +1181,12 @@ def find_matching_children(obj: QmlObject, tree: list[NodeSelector]) -> list[int
     return indices
 
 
-def find_substream_matches(haystack: list[Tok], needle: list[Tok], start: int) -> list[tuple[int, int]]:
-    """Find all occurrences of non-trivia needle tokens in haystack starting at or after start.
-
-    Returns list of (start_idx, span_len) in haystack.
-    """
+def find_substream_matches(haystack: list[Tok], needle: list[Tok], start: int) -> list[SubstreamMatch]:
     sig_needle = sig_tokens(needle)
     if not sig_needle:
         raise PatchError("Empty REBUILD LOCATE substream")
-    # Build index map of non-trivia tokens in haystack from start
     sig_indices = [i for i in range(start, len(haystack)) if not haystack[i].is_trivia()]
-    matches: list[tuple[int, int]] = []
+    matches: list[SubstreamMatch] = []
     k = len(sig_needle)
     for pos in range(len(sig_indices) - k + 1):
         ok = True
@@ -1214,7 +1199,7 @@ def find_substream_matches(haystack: list[Tok], needle: list[Tok], start: int) -
         if ok:
             s_idx = sig_indices[pos]
             e_idx = sig_indices[pos + k - 1] + 1
-            matches.append((s_idx, e_idx - s_idx))
+            matches.append(SubstreamMatch(start=s_idx, length=e_idx - s_idx))
     return matches
 
 
@@ -1268,9 +1253,9 @@ def execute_rebuild(
                     raise PatchError(
                         f"{ctx}:{line}: ambiguous REBUILD LOCATE substream ({len(matches)} matches): {code.strip()!r}"
                     )
-                base, length = matches[0]
+                hit = matches[0]
                 located_tokens = needle
-                position = base if direction == "BEFORE" else base + length
+                position = hit.start if direction == "BEFORE" else hit.start + hit.length
         elif op == "INSERT":
             _, _, code = step
             if position is None:
@@ -1282,20 +1267,20 @@ def execute_rebuild(
             if position is None or located_tokens is None:
                 raise PatchError(f"{ctx}:{line}: REMOVE LOCATED requires LOCATE substream first")
             matches = find_substream_matches(stream, located_tokens, position)
-            if not matches or matches[0][0] != position:
+            if not matches or matches[0].start != position:
                 raise PatchError(f"{ctx}:{line}: LOCATED substream not at current cursor position")
-            base, length = matches[0]
-            del stream[base:base + length]
+            hit = matches[0]
+            del stream[hit.start:hit.start + hit.length]
         elif op == "REMOVE_STREAM":
             _, _, code = step
             if position is None:
                 raise PatchError(f"{ctx}:{line}: REMOVE stream requires LOCATE first")
             needle = lex_qml(code, hashtab)
             matches = find_substream_matches(stream, needle, position)
-            if not matches or matches[0][0] != position:
+            if not matches or matches[0].start != position:
                 raise PatchError(f"{ctx}:{line}: REMOVE substream not at current cursor")
-            base, length = matches[0]
-            del stream[base:base + length]
+            hit = matches[0]
+            del stream[hit.start:hit.start + hit.length]
         elif op == "REMOVE_UNTIL_END":
             if position is None:
                 raise PatchError(f"{ctx}:{line}: REMOVE UNTIL END requires LOCATE first")
@@ -1310,7 +1295,7 @@ def execute_rebuild(
                 raise PatchError(f"{ctx}:{line}: REMOVE UNTIL substream not found")
             if strict and len(matches) > 1:
                 raise PatchError(f"{ctx}:{line}: ambiguous REMOVE UNTIL substream ({len(matches)} matches)")
-            del stream[position:matches[0][0]]
+            del stream[position:matches[0].start]
             located_tokens = needle
         elif op == "REPLACE":
             if forbid_rebuild_replace:
@@ -1327,10 +1312,10 @@ def execute_rebuild(
             matches = find_substream_matches(stream, needle, position)
             if not matches:
                 raise PatchError(f"{ctx}:{line}: REBUILD REPLACE substream not found")
-            base, length = matches[0]
+            hit = matches[0]
             repl = lex_qml(repl_code, hashtab)
-            stream[base:base + length] = repl
-            position = base + len(repl)
+            stream[hit.start:hit.start + hit.length] = repl
+            position = hit.start + len(repl)
         else:
             raise PatchError(f"{ctx}:{line}: unsupported rebuild op {op}")
     return args, stream
@@ -1592,7 +1577,6 @@ def verify_patches(
     emitted: dict[str, str] = {}
     for rel, qf in sorted(qml_tree.items()):
         rendered = emit_qml_file(qf)
-        # Re-parse the emitted QML to verify syntactic soundness
         QmlParser(lex_qml(rendered)).parse_file()
         emitted[rel] = rendered
         if emit_dir is not None:
