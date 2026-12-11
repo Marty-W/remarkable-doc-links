@@ -1,16 +1,17 @@
 # Third-party notices
 
-## Modified betterToc
+## Upstream betterToc dependency
 
-This package bundles a modified fork of **betterToc** by Mitchell Scott.
+`files/docLinks.qmd` is a patch overlay targeting untouched upstream **betterToc** by Mitchell Scott. Upstream `betterToc.qmd` is **not** bundled in this package and is installed separately on the tablet.
 
 - Upstream project: <https://github.com/rmitchellscott/xovi-qmd-extensions>
 - Upstream file basis: `3.26/betterToc.qmd`
-- Upstream commit: `2de6891b9456b6b673428adf677073096f341404`
+- Pinned upstream commit: `2de6891b9456b6b673428adf677073096f341404`
+- Pinned upstream sha256: `8e7470f00843bf0795155c443c9ebf65caf15b371047c1ee963df3e2d20acb29`
 - Upstream license: `GPL-3.0-only`
 - Included license text: [`licenses/bettertoc-LICENSE`](./licenses/bettertoc-LICENSE)
 
-The bundled `files/betterToc.qmd` is a modified derivative and remains GPL-3.0-only.
+`files/docLinks.qmd` remains GPL-3.0-only to stay compatible with upstream betterToc.
 
 ## Selection-flow basis
 
@@ -24,12 +25,11 @@ Main references used during development:
 
 ## XOVI message broker dependency
 
-The installer downloads `xovi-message-broker.so` from the rm-xovi-extensions release stream at install time.
+**Create linked note** uses `xovi-message-broker` at runtime.
 
 - Upstream project: <https://github.com/asivery/rm-xovi-extensions>
-- Artifact currently downloaded by the installer: `xovi-aarch64.tar.gz`
 
-That broker binary is not stored in this source tree; it is fetched during install.
+`xovi-message-broker.so` is not stored in this source tree and is not downloaded by `install.py`; install it separately on the tablet.
 
 ## Linked-note creation dependency
 

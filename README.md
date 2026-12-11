@@ -9,11 +9,8 @@ Experimental internal links for reMarkable notebooks via XOVI/QMD.
 - persist source-page link markers in a dedicated `links.rm` sidecar
 - keep source-page link markers aligned when their selected handwritten/lasso content is moved
 - tap a marker to open the linked document/page
-- keep a transient **back stack** for linked-document navigation
-- keep **Better ToC** as the primary toolbar entry, with working actions for:
-  - **Add ToC entry**
-  - **Link to another document**
-  - **Show Table of Contents**
+- keep a transient **back stack** with a floating **Back** chip for linked-document navigation
+- keep **Last document** at the top of the Better ToC sidebar while leaving upstream **Better ToC** untouched
 
 ## Saved links and recovery
 
@@ -24,8 +21,8 @@ with notebook backups: after an interrupted write it may hold the only good copy
 Reopen the notebook to retry recovery. If doc-links cannot read the saved links
 or restore the file, it shows an error rather than saving over it.
 
-Run `tests/doc-links-test.sh` from the repository root for offline storage and marker checks.
-It needs a C++ compiler, Qt 6 development tools (including the Qt GUI private headers for input simulation), Qt Quick, and the FolderListModel QML module.
+Run `tests/doc-links-test.sh` from the repository root for offline patch verification, storage, marker, navigation, and packaging checks.
+It needs Python 3, Node.js, a C++ compiler, Qt 6 development tools (including the Qt GUI private headers for input simulation), Qt Quick, and the FolderListModel QML module.
 
 ## Current scope
 
@@ -36,9 +33,9 @@ What is currently supported well:
 - handwritten / lasso source links
 - cross-document picking
 - create linked note directly from a selection
-- back navigation after following links
+- back navigation after following links (via the floating **Back** chip)
 - marker repositioning when linked selection-tool/lasso content is moved
-- the current Better ToC actions:
+- **Last document** shortcut and ordinary upstream Better ToC actions:
   - **Add ToC entry**
   - **Link to another document**
   - **Show Table of Contents**
@@ -60,45 +57,37 @@ Tested primarily on:
 - **reMarkable OS `3.26.0.68`**
 - **XOVI** with `qt-resource-rebuilder`
 
-This package ships QMD patches only (no native helper plugin). **Create linked note** uses [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) (pinned `v0.3.1` on Paper Pro `3.26.0.68`; `v0.4.1` is incompatible with `3.26` and fails with `xofm.libs.library is not installed`) over `xovi-message-broker`, and fails closed with an on-screen error if either extension is absent or incompatible with the tablet firmware.
+This package ships only the QMD patches owned by doc-links (`docLinks.qmd` and `linkToDocumentFromSelection.qmd`). It does **not** ship upstream `betterToc.qmd`, `xovi-message-broker.so`, or `rm-librarian`.
 
-This repo's installer does **not** install `rm-librarian` for you; install the firmware-compatible `rm-librarian` release separately (`v0.3.1` on `3.26.0.68`) if you use **Create linked note**.
+**Create linked note** uses [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) (pinned `v0.3.1` on Paper Pro `3.26.0.68`; `v0.4.1` is incompatible with `3.26` and fails with `xofm.libs.library is not installed`) over `xovi-message-broker`, and fails closed with an on-screen error if either extension is absent or incompatible with the tablet firmware.
 
-## Important dependency / conflict note
+## Upstream Better ToC dependency (no conflict)
 
-This package includes a **modified fork of `betterToc.qmd`**.
+`docLinks.qmd` is a surgical overlay that loads **after** untouched upstream `betterToc.qmd` in `qt-resource-rebuilder`'s alphabetical load order (`betterToc.qmd` -> `docLinks.qmd` -> `linkToDocumentFromSelection.qmd`).
 
-That means:
-
-- you do **not** install upstream betterToc separately for this package
-- if you already have another `betterToc.qmd`, this package **replaces it**
-- the installer backs up the existing `betterToc.qmd` before replacing it
-- if you installed betterToc through another package manager, uninstall or disable that package first so it does not overwrite this fork later
-
-Your existing `toc.rm` data should remain usable; the main conflict is the patch file itself.
+- Install upstream `betterToc.qmd` separately (pinned baseline: `rmitchellscott/xovi-qmd-extensions`, `3.26/betterToc.qmd`, commit `2de6891b9456b6b673428adf677073096f341404`, sha256 `8e7470f00843bf0795155c443c9ebf65caf15b371047c1ee963df3e2d20acb29`).
+- Upstream `betterToc.qmd` bytes are left untouched on disk; doc-links never overwrites or removes it.
+- If upstream `betterToc.qmd` is absent or changes incompatibly, `docLinks.qmd` fails closed on its `ASSERT` checks.
 
 ## Files installed on the tablet
 
-The installer writes these files:
+The installer writes only doc-links' own files (declared in [`inputs.json`](./inputs.json)):
 
-- `/home/root/xovi/exthome/qt-resource-rebuilder/betterToc.qmd`
+- `/home/root/xovi/exthome/qt-resource-rebuilder/docLinks.qmd`
 - `/home/root/xovi/exthome/qt-resource-rebuilder/linkToDocumentFromSelection.qmd`
-- `/home/root/xovi/exthome/qt-resource-rebuilder/linkBackGesture.qmd`
-- `/home/root/xovi/extensions.d/xovi-message-broker.so`
 
 Backups are stored on the tablet under:
 
 - `/home/root/.local/share/remarkable-doc-links/backups/<timestamp>/`
 
-If a tablet already has retired native helpers (`desktop-clipboard-native.so` or `remarkable-xovi-native.so`), the installer backs them up and removes those legacy copies during install.
+If a tablet still has retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, or `remarkable-xovi-native.so`), the installer backs them up and removes those legacy copies during install. Upstream `betterToc.qmd` and `xovi-message-broker.so` are never touched or removed.
 
-## Required for Create linked note: rm-librarian
+## Separate extensions required for Create linked note
 
 To use **Create linked note**:
 
-1. Download the firmware-compatible `librarian-aarch64.so` from [`rm-librarian` releases](https://github.com/rmitchellscott/rm-librarian/releases) (`v0.3.1` for Paper Pro `3.26.0.68`; avoid `v0.4.1` on `3.26`)
-2. Copy it to:
-   - `/home/root/xovi/extensions.d/librarian-aarch64.so`
+1. Install `xovi-message-broker.so` (from [`asivery/rm-xovi-extensions`](https://github.com/asivery/rm-xovi-extensions)) into `/home/root/xovi/extensions.d/xovi-message-broker.so`
+2. Download the firmware-compatible `librarian-aarch64.so` from [`rm-librarian` releases](https://github.com/rmitchellscott/rm-librarian/releases) (`v0.3.1` for Paper Pro `3.26.0.68`; avoid `v0.4.1` on `3.26`) and copy it to `/home/root/xovi/extensions.d/librarian-aarch64.so`
 3. Restart XOVI / xochitl
 
 Without `xovi-message-broker` or a compatible `rm-librarian`, DocumentView still loads and existing links still work, while **Create linked note** stops and explains what is missing.
@@ -116,7 +105,6 @@ Useful options:
 ```bash
 python3 install.py --host remarkable
 python3 install.py --transport ssh
-python3 install.py --skip-broker
 ```
 
 Installer expectations:
@@ -124,16 +112,15 @@ Installer expectations:
 - `python3` on your desktop/laptop
 - `ssh` and/or `tailscale ssh`
 - working SSH access to `root@remarkable`
-- XOVI already installed on the tablet
+- XOVI and upstream `betterToc.qmd` already installed on the tablet
 
 The installer will:
 
 1. verify that XOVI exists on the tablet
-2. back up any existing conflicting files
-3. install the bundled QMD patches
-4. download/install `xovi-message-broker.so` unless `--skip-broker` is used
-5. remove any retired legacy plugin copies (`desktop-clipboard-native.so`, `remarkable-xovi-native.so`)
-6. restart XOVI via `/home/root/xovi/start`
+2. back up any existing owned or legacy doc-links files
+3. install `docLinks.qmd` and `linkToDocumentFromSelection.qmd`
+4. remove any retired doc-links files (`linkBackGesture.qmd`, `desktop-clipboard-native.so`, `remarkable-xovi-native.so`)
+5. restart XOVI via `/home/root/xovi/start`
 
 ## Uninstall / restore
 
@@ -149,27 +136,31 @@ To restore a specific backup directory:
 python3 uninstall.py --backup-dir /home/root/.local/share/remarkable-doc-links/backups/<timestamp>
 ```
 
-## Maintainer release assembly
+## Maintainer release assembly and offline patch verification
 
-Build a releasable bundle under `dist/`:
+Verify patches offline against the pinned upstream `betterToc.qmd` and stock QML fixtures:
+
+```bash
+python3 verify_patches.py
+```
+
+Build a verified releasable bundle from [`inputs.json`](./inputs.json) under `dist/`:
 
 ```bash
 python3 package_release.py
 ```
 
-That script copies:
-
-- release docs
-- installer / uninstaller
-- bundled QMD files
+`package_release.py` verifies all declared inputs, license checksums, pinned upstream notices, and forbidden-entry rules, copies only owned files, writes `release-manifest.json` and `SHA256SUMS`, and verifies every checksum in the built bundle.
 
 ## Repo layout
 
-- [`files/`](./files/) - bundled QMD patches
+- [`files/`](./files/) - owned QMD patches (`docLinks.qmd`, `linkToDocumentFromSelection.qmd`)
+- [`inputs.json`](./inputs.json) - declared release inputs, license checksums, and pinned upstream references
+- [`verify_patches.py`](./verify_patches.py) - offline QMD patch applier and strict ambiguity verifier
 
 ## Licensing
 
-This package should be treated as **GPL-3.0-only** because it bundles a modified derivative of `betterToc.qmd`.
+This package is distributed under **GPL-3.0-only**.
 
 See:
 
