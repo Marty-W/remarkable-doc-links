@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import secrets
 import shlex
-import socket
 import sys
 import time
 from pathlib import Path
@@ -22,12 +20,10 @@ from doc_links_tablet import (  # noqa: E402
     DEFAULT_HOST,
     DEFAULT_TIMEOUT,
     DEFAULT_USER,
+    INSTALL_LOCK_OPERATIONS,
+    INSTALLED_STATE_PATH,
     LOCK_DIR,
-    MIN_HOME_AVAIL_KB,
-    RECOVERY_LOCK_DIR,
     REMOTE_BETTERTOC,
-    REMOTE_EXT_DIR,
-    REMOTE_QMD_DIR,
     REMOTE_START_CMD,
     SHA256_RE,
     STAGING_ROOT,
@@ -43,11 +39,25 @@ from doc_links_tablet import (  # noqa: E402
     RemoteSession,
     TabletError,
     TabletHealth,
+    acquire_lock,
+    acquire_lock_for_recovery,
+    check_no_start_in_flight,
     check_unsafe_qmds_absent,
     inspect_tablet_health,
+    load_installed_state,
+    load_transaction,
+    peek_active_operation,
+    record_installed_state,
+    release_writer_lock,
+    remove_file_verified,
+    required_baseline_paths,
+    resolve_doctor_cmd,
+    restore_file_atomically,
     run_doctor,
+    save_transaction,
     select_transport,
     sha256_local_file,
+    validate_health_for_preflight,
     verify_backup_dir,
 )
 
@@ -98,13 +108,6 @@ def resolve_payload_path(name: str) -> Path:
     raise InstallError(f"Missing payload file: {name}")
 
 
-def _resolve_doctor_cmd(explicit: Path | None) -> Path | None:
-    if explicit is not None:
-        return explicit.resolve()
-    candidate = script_dir().parent.parent / "bin" / "doctor"
-    return candidate if candidate.is_file() else None
-
-
 def _parse_recognized_legacy_overrides(
     raw_items: list[str],
     inventory: ReleaseInventory,
@@ -150,207 +153,6 @@ def _verify_local_upstream_bettertoc(path: Path, inventory: ReleaseInventory) ->
     )
 
 
-def _save_transaction(session: RemoteSession, tx: dict[str, Any]) -> None:
-    session.write_text(TRANSACTION_PATH, json.dumps(tx, indent=2, sort_keys=True) + "\n")
-
-
-def _load_transaction(session: RemoteSession) -> dict[str, Any]:
-    if not session.exists(TRANSACTION_PATH):
-        raise PreflightError(f"No active transaction found at {TRANSACTION_PATH}")
-    try:
-        raw = session.read_text(TRANSACTION_PATH)
-        tx = json.loads(raw)
-    except (TabletError, json.JSONDecodeError) as exc:
-        raise PreflightError(f"Could not read transaction state at {TRANSACTION_PATH}: {exc}") from exc
-    if not isinstance(tx, dict) or tx.get("schema_version") != 1:
-        raise PreflightError(f"Unsupported or invalid transaction state at {TRANSACTION_PATH}")
-    stage = tx.get("stage")
-    if stage not in {s.value for s in InstallStage}:
-        raise PreflightError(f"Unknown transaction stage: {stage!r}")
-    for key in ("run_id", "staging_dir", "backup_dir", "baseline_dir", "writes", "removals"):
-        if key not in tx:
-            raise PreflightError(f"Transaction missing required field: {key}")
-    if not isinstance(tx["writes"], list) or not isinstance(tx["removals"], list):
-        raise PreflightError("Transaction writes/removals must be lists")
-    return tx
-
-
-def _pid_is_alive(pid: Any) -> bool:
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _make_lock_owner(
-    session: RemoteSession,
-    *,
-    writer_id: str,
-    operation: str,
-    run_id: str,
-    created_at: str,
-) -> dict[str, Any]:
-    return {
-        "schema_version": 1,
-        "writer_id": writer_id,
-        "operation": operation,
-        "run_id": run_id,
-        "created_at": created_at,
-        "host": session.host,
-        "user": session.user,
-        "transport": session.transport,
-        "local_host": socket.gethostname(),
-        "pid": os.getpid(),
-    }
-
-
-def _acquire_lock(
-    session: RemoteSession,
-    *,
-    writer_id: str,
-    operation: str,
-    run_id: str,
-    created_at: str,
-) -> None:
-    owner_json = json.dumps(
-        _make_lock_owner(
-            session,
-            writer_id=writer_id,
-            operation=operation,
-            run_id=run_id,
-            created_at=created_at,
-        ),
-        indent=2,
-        sort_keys=True,
-    )
-    owner_path = f"{LOCK_DIR}/owner.json"
-    cmd = (
-        "umask 077\n"
-        f"mkdir -p {shlex.quote(STATE_DIR)}\n"
-        f"if ! mkdir {shlex.quote(LOCK_DIR)} 2>/dev/null; then\n"
-        "  echo 'writer lock already held' >&2\n"
-        "  exit 17\n"
-        "fi\n"
-        f"printf '%s\\n' {shlex.quote(owner_json)} > {shlex.quote(owner_path)}"
-    )
-    try:
-        session.run_mutating(cmd)
-    except AmbiguousRemoteError:
-        raise
-    except TabletError as exc:
-        raise LockError(f"Could not acquire single-writer lock {LOCK_DIR}: {exc}") from exc
-
-
-def _release_writer_lock(session: RemoteSession, writer_id: str) -> None:
-    owner_path = f"{LOCK_DIR}/owner.json"
-    cmd = (
-        f"if [ -f {shlex.quote(owner_path)} ] && grep -q {shlex.quote(writer_id)} {shlex.quote(owner_path)} 2>/dev/null; then\n"
-        f"  rm -rf {shlex.quote(LOCK_DIR)}\n"
-        "fi"
-    )
-    session.run_mutating(cmd)
-
-
-def _acquire_lock_for_recovery(
-    session: RemoteSession,
-    *,
-    writer_id: str,
-    operation: str,
-    run_id: str,
-    created_at: str,
-    break_stale_lock: bool,
-) -> None:
-    try:
-        _acquire_lock(
-            session,
-            writer_id=writer_id,
-            operation=operation,
-            run_id=run_id,
-            created_at=created_at,
-        )
-        return
-    except LockError:
-        pass
-
-    try:
-        session.run_mutating(
-            "umask 077\n"
-            f"mkdir -p {shlex.quote(STATE_DIR)}\n"
-            f"if ! mkdir {shlex.quote(RECOVERY_LOCK_DIR)} 2>/dev/null; then\n"
-            "  echo 'concurrent recovery already holds recovery lock' >&2\n"
-            "  exit 17\n"
-            "fi"
-        )
-    except AmbiguousRemoteError:
-        raise
-    except TabletError as exc:
-        raise LockError(f"Another recovery process is already active ({RECOVERY_LOCK_DIR}): {exc}") from exc
-
-    try:
-        if not session.exists(LOCK_DIR):
-            _acquire_lock(
-                session,
-                writer_id=writer_id,
-                operation=operation,
-                run_id=run_id,
-                created_at=created_at,
-            )
-            return
-
-        if not session.is_dir(LOCK_DIR):
-            raise LockError(f"Writer lock path {LOCK_DIR} is not a directory")
-
-        owner_path = f"{LOCK_DIR}/owner.json"
-        owner: dict[str, Any] | None = None
-        if session.exists(owner_path):
-            try:
-                parsed = json.loads(session.read_text(owner_path))
-                if isinstance(parsed, dict):
-                    owner = parsed
-            except (TabletError, json.JSONDecodeError):
-                owner = None
-
-        local_host = socket.gethostname()
-        stale_confirmed = False
-        if owner is not None and owner.get("local_host") == local_host and isinstance(owner.get("pid"), int):
-            if _pid_is_alive(owner["pid"]):
-                raise LockError(
-                    f"Writer lock {LOCK_DIR} is held by live local process "
-                    f"pid={owner['pid']} (operation={owner.get('operation')}, run_id={owner.get('run_id')})"
-                )
-            stale_confirmed = True
-
-        if not stale_confirmed and not break_stale_lock:
-            detail = (
-                f"host={owner.get('local_host')!r} pid={owner.get('pid')!r}"
-                if owner is not None
-                else "missing/unreadable owner.json"
-            )
-            raise LockError(
-                f"Writer lock {LOCK_DIR} cannot be verified stale ({detail}). "
-                "Confirm no other installer is running and re-run with --break-stale-lock."
-            )
-
-        new_owner = _make_lock_owner(
-            session,
-            writer_id=writer_id,
-            operation=operation,
-            run_id=run_id,
-            created_at=created_at,
-        )
-        session.write_text(owner_path, json.dumps(new_owner, indent=2, sort_keys=True) + "\n")
-    finally:
-        try:
-            session.run_mutating(f"rm -rf {shlex.quote(RECOVERY_LOCK_DIR)}")
-        except TabletError:
-            pass
-
-
 def _release_lock_and_cleanup(session: RemoteSession, tx: dict[str, Any], writer_id: str) -> None:
     staging_dir = str(tx["staging_dir"])
     owner_path = f"{LOCK_DIR}/owner.json"
@@ -363,10 +165,6 @@ def _release_lock_and_cleanup(session: RemoteSession, tx: dict[str, Any], writer
     )
 
 
-def _required_baseline_paths(inventory: ReleaseInventory) -> frozenset[str]:
-    return frozenset(meta["remote_path"] for meta in inventory.owned_qmds.values())
-
-
 def _expected_backup_entries(tx: dict[str, Any]) -> dict[str, tuple[bool, str | None]]:
     expected: dict[str, tuple[bool, str | None]] = {}
     for item in list(tx["writes"]) + list(tx["removals"]):
@@ -374,56 +172,37 @@ def _expected_backup_entries(tx: dict[str, Any]) -> dict[str, tuple[bool, str | 
     return expected
 
 
-def _validate_health_for_preflight(
-    health: TabletHealth,
-    inventory: ReleaseInventory,
-    required_payload_bytes: int,
-) -> list[str]:
-    if health.firmware not in inventory.supported_firmwares:
-        raise PreflightError(
-            f"Unsupported tablet firmware {health.firmware!r} "
-            f"(supported: {', '.join(inventory.supported_firmwares)})"
-        )
-    if health.architecture not in inventory.supported_architectures:
-        raise PreflightError(
-            f"Unsupported tablet architecture {health.architecture!r} "
-            f"(supported: {', '.join(inventory.supported_architectures)})"
-        )
-    if health.rootfs_use_pct >= 95:
-        raise PreflightError(f"Insufficient rootfs space: / is {health.rootfs_use_pct}% full")
-    if health.home_use_pct >= 95:
-        raise PreflightError(f"Insufficient /home/root space: /home/root is {health.home_use_pct}% full")
-    required_kb = MIN_HOME_AVAIL_KB + max(64, (required_payload_bytes * 4 + 1023) // 1024)
-    if health.home_avail_kb < required_kb:
-        raise PreflightError(
-            f"Insufficient free space on /home/root: {health.home_avail_kb} KB available, need at least {required_kb} KB"
-        )
-    if not health.xovi_start_executable:
-        raise PreflightError(f"XOVI start script missing or not executable: {REMOTE_START_CMD}")
-    if not health.qmd_dir_exists:
-        raise PreflightError(f"qt-resource-rebuilder QMD directory missing: {REMOTE_QMD_DIR}")
-    if not health.xochitl_active or health.xochitl_pid <= 0:
-        raise PreflightError(
-            f"xochitl must be active with a valid MainPID before install "
-            f"(active={health.xochitl_active}, pid={health.xochitl_pid})"
-        )
-    if health.unsafe_qmds_present:
-        raise PreflightError(
-            f"Unsafe QMD(s) live in {REMOTE_QMD_DIR}: {', '.join(health.unsafe_qmds_present)}. "
-            "Remove them before installing or restarting XOVI."
-        )
+def _read_baseline_run_id(session: RemoteSession) -> str | None:
+    manifest_path = f"{BASELINE_DIR}/manifest.json"
+    if not session.exists(manifest_path):
+        return None
+    try:
+        parsed = json.loads(session.read_text(manifest_path))
+    except (TabletError, json.JSONDecodeError):
+        return None
+    if isinstance(parsed, dict) and isinstance(parsed.get("run_id"), str) and parsed["run_id"]:
+        return parsed["run_id"]
+    return None
 
-    warnings: list[str] = []
-    if not health.librarian_present or not health.broker_present:
-        missing = []
-        if not health.broker_present:
-            missing.append("xovi-message-broker.so")
-        if not health.librarian_present:
-            missing.append("librarian-aarch64.so")
-        warnings.append(
-            f"optional {', '.join(missing)} missing; Create linked note unavailable, ordinary links work"
-        )
-    return warnings
+
+def _record_tx_installed_state(
+    session: RemoteSession,
+    inventory: ReleaseInventory,
+    tx: dict[str, Any],
+) -> None:
+    updates: dict[str, str | None] = {}
+    for item in tx["writes"]:
+        updates[str(item["remote_path"])] = str(item["expected_sha256"])
+    for item in tx["removals"]:
+        updates[str(item["remote_path"])] = None
+    record_installed_state(
+        session,
+        package=inventory.package,
+        version=str(tx["package_version"]),
+        run_id=str(tx["run_id"]),
+        baseline_run_id=_read_baseline_run_id(session),
+        updates=updates,
+    )
 
 
 def _run_staging(
@@ -432,7 +211,7 @@ def _run_staging(
     local_bytes_map: dict[str, bytes],
 ) -> None:
     tx["stage"] = InstallStage.STAGING.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
     staging_dir = str(tx["staging_dir"])
     files_dir = f"{staging_dir}/files"
@@ -483,7 +262,7 @@ def _run_staging(
     )
 
     tx["stage"] = InstallStage.STAGED.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
 
 def _build_backup_manifest_entries(tx: dict[str, Any]) -> list[dict[str, Any]]:
@@ -516,7 +295,7 @@ def _build_backup_manifest_entries(tx: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _run_backup(session: RemoteSession, inventory: ReleaseInventory, tx: dict[str, Any]) -> None:
     tx["stage"] = InstallStage.BACKING_UP.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
     run_id = str(tx["run_id"])
     backup_dir = str(tx["backup_dir"])
@@ -557,7 +336,7 @@ def _run_backup(session: RemoteSession, inventory: ReleaseInventory, tx: dict[st
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
     )
     expected_entries = _expected_backup_entries(tx)
-    required_baseline = _required_baseline_paths(inventory)
+    required_baseline = required_baseline_paths(inventory)
     verify_backup_dir(session, backup_dir, expected_entries=expected_entries)
 
     baseline_dir = str(tx["baseline_dir"])
@@ -602,10 +381,10 @@ def _run_backup(session: RemoteSession, inventory: ReleaseInventory, tx: dict[st
         )
         verify_backup_dir(session, baseline_dir, required_paths=required_baseline)
         tx["baseline_created"] = True
-        _save_transaction(session, tx)
+        save_transaction(session, tx)
 
     tx["stage"] = InstallStage.BACKED_UP.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
 
 def _cleanup_apply_temps(session: RemoteSession, tx: dict[str, Any]) -> None:
@@ -623,11 +402,11 @@ def _run_apply(session: RemoteSession, inventory: ReleaseInventory, tx: dict[str
     backup_dir = str(tx["backup_dir"])
     baseline_dir = str(tx["baseline_dir"])
     verify_backup_dir(session, backup_dir, expected_entries=_expected_backup_entries(tx))
-    verify_backup_dir(session, baseline_dir, required_paths=_required_baseline_paths(inventory))
+    verify_backup_dir(session, baseline_dir, required_paths=required_baseline_paths(inventory))
 
     if tx["stage"] != InstallStage.APPLYING.value:
         tx["stage"] = InstallStage.APPLYING.value
-        _save_transaction(session, tx)
+        save_transaction(session, tx)
 
     run_id = str(tx["run_id"])
     for item in tx["writes"]:
@@ -688,13 +467,11 @@ def _run_apply(session: RemoteSession, inventory: ReleaseInventory, tx: dict[str
                 f"Legacy file {remote_path} changed unexpectedly before removal "
                 f"(got {live_sha}, expected {pre_sha}); refusing to delete"
             )
-        session.run_mutating(f"rm -f {shlex.quote(remote_path)}")
-        if session.sha256_file(remote_path) is not None:
-            raise TabletError(f"Failed to remove legacy file {remote_path}")
+        remove_file_verified(session, remote_path)
 
     _verify_live_applied_state(session, tx)
     tx["stage"] = InstallStage.APPLIED.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
 
 def _verify_live_applied_state(session: RemoteSession, tx: dict[str, Any]) -> None:
@@ -814,7 +591,7 @@ def _run_activate(
     _verify_live_applied_state(session, tx)
     _verify_bettertoc_for_tx(session, inventory, tx, require_pinned=True, error_cls=ActivationError)
     check_unsafe_qmds_absent(session, inventory.unsafe_qmds, error_cls=ActivationError)
-    _check_no_start_in_flight(session)
+    check_no_start_in_flight(session)
 
     try:
         run_doctor(
@@ -825,13 +602,13 @@ def _run_activate(
             local_payloads=local_payloads,
         )
         before_health = inspect_tablet_health(session, inventory)
-        _validate_health_for_preflight(before_health, inventory, 0)
+        validate_health_for_preflight(before_health, inventory, 0)
     except PreflightError as exc:
         raise ActivationError(f"Pre-activation health check failed: {exc}") from exc
 
     tx["pre_start_pid"] = before_health.xochitl_pid
     tx["stage"] = InstallStage.ACTIVATING.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
 
     try:
         session.run_mutating(REMOTE_START_CMD, timeout=90)
@@ -847,18 +624,11 @@ def _run_activate(
         doctor_cmd=doctor_cmd,
         local_payloads=local_payloads,
     )
+    _record_tx_installed_state(session, inventory, tx)
     tx["stage"] = InstallStage.VERIFIED.value
-    _save_transaction(session, tx)
+    save_transaction(session, tx)
     _release_lock_and_cleanup(session, tx, writer_id)
     return health_after
-
-
-def _check_no_start_in_flight(session: RemoteSession) -> None:
-    res = session.run("ps 2>/dev/null | grep '[x]ovi/start' || true")
-    if res.stdout.strip():
-        raise ActivationError(
-            f"{REMOTE_START_CMD} appears to still be running on the tablet; refusing to start a second copy"
-        )
 
 
 def _resume_transaction(
@@ -873,17 +643,18 @@ def _resume_transaction(
     retry_activate: bool,
     break_stale_lock: bool,
 ) -> tuple[dict[str, Any], TabletHealth | None]:
-    _acquire_lock_for_recovery(
+    acquire_lock_for_recovery(
         session,
         writer_id=writer_id,
         operation="resume",
         run_id="pending-load",
         created_at=time.strftime("%Y%m%d-%H%M%S"),
         break_stale_lock=break_stale_lock,
+        allowed_stale_operations=INSTALL_LOCK_OPERATIONS,
     )
     lock_held = True
     try:
-        tx = _load_transaction(session)
+        tx = load_transaction(session, expected_operation="install")
         stage = InstallStage(tx["stage"])
 
         if stage == InstallStage.VERIFIED:
@@ -912,8 +683,9 @@ def _resume_transaction(
                     doctor_cmd=doctor_cmd,
                     local_payloads=local_payloads,
                 )
+                _record_tx_installed_state(session, inventory, tx)
                 tx["stage"] = InstallStage.VERIFIED.value
-                _save_transaction(session, tx)
+                save_transaction(session, tx)
                 _release_lock_and_cleanup(session, tx, writer_id)
                 lock_held = False
                 return tx, verified
@@ -932,7 +704,7 @@ def _resume_transaction(
                     "or run --rollback to restore pre-install files."
                 )
 
-            _check_no_start_in_flight(session)
+            check_no_start_in_flight(session)
             verified = _run_activate(
                 session,
                 inventory,
@@ -961,7 +733,7 @@ def _resume_transaction(
             )
             health = inspect_tablet_health(session, inventory)
             total_bytes = sum(int(item.get("size_bytes", 0)) for item in tx["writes"])
-            _validate_health_for_preflight(health, inventory, total_bytes)
+            validate_health_for_preflight(health, inventory, total_bytes)
             _verify_bettertoc_for_tx(session, inventory, tx, require_pinned=False, error_cls=PreflightError)
 
         if stage in (InstallStage.LOCKED, InstallStage.STAGING):
@@ -999,7 +771,7 @@ def _resume_transaction(
     finally:
         if lock_held:
             try:
-                _release_writer_lock(session, writer_id)
+                release_writer_lock(session, writer_id)
             except TabletError:
                 pass
 
@@ -1047,13 +819,14 @@ def _rollback_transaction(
     retry_activate: bool,
     break_stale_lock: bool,
 ) -> dict[str, Any]:
-    _acquire_lock_for_recovery(
+    acquire_lock_for_recovery(
         session,
         writer_id=writer_id,
         operation="rollback",
         run_id="pending-load",
         created_at=time.strftime("%Y%m%d-%H%M%S"),
         break_stale_lock=break_stale_lock,
+        allowed_stale_operations=INSTALL_LOCK_OPERATIONS,
     )
     lock_held = True
     try:
@@ -1063,7 +836,7 @@ def _rollback_transaction(
                 "backup_dir": "(none; lock cleared before transaction start)",
             }
 
-        tx = _load_transaction(session)
+        tx = load_transaction(session, expected_operation="install")
         run_id = str(tx["run_id"])
         stage = str(tx["stage"])
         if stage == InstallStage.VERIFIED.value:
@@ -1072,7 +845,7 @@ def _rollback_transaction(
             )
 
         if stage == InstallStage.ACTIVATING.value or tx.get("rollback_pre_start_pid") is not None:
-            _check_no_start_in_flight(session)
+            check_no_start_in_flight(session)
 
         if stage in LIVE_MUTATION_STAGES:
             backup_dir = str(tx["backup_dir"])
@@ -1094,29 +867,10 @@ def _rollback_transaction(
                         continue
                     backup_file = f"{backup_dir}/files/{item['name']}"
                     tmp_restore = f"{remote_path}.doclinks-restore.{run_id}"
-                    parent = str(Path(remote_path).parent)
-                    session.run_mutating(
-                        f"mkdir -p {shlex.quote(parent)}\n"
-                        f"rm -f {shlex.quote(tmp_restore)}\n"
-                        f"cp -p {shlex.quote(backup_file)} {shlex.quote(tmp_restore)}"
-                    )
-                    tmp_sha = session.sha256_file(tmp_restore)
-                    if tmp_sha != pre_sha:
-                        session.run_mutating(f"rm -f {shlex.quote(tmp_restore)}")
-                        raise TabletError(
-                            f"Restore copy verification failed for {tmp_restore}: got {tmp_sha}, expected {pre_sha}"
-                        )
-                    session.run_mutating(f"mv {shlex.quote(tmp_restore)} {shlex.quote(remote_path)}")
-                    live_after = session.sha256_file(remote_path)
-                    if live_after != pre_sha:
-                        raise TabletError(
-                            f"Post-restore verification failed for {remote_path}: got {live_after}, expected {pre_sha}"
-                        )
+                    restore_file_atomically(session, backup_file, remote_path, str(pre_sha), tmp_restore)
                 else:
                     if session.sha256_file(remote_path) is not None:
-                        session.run_mutating(f"rm -f {shlex.quote(remote_path)}")
-                        if session.sha256_file(remote_path) is not None:
-                            raise TabletError(f"Failed to remove newly installed file during rollback: {remote_path}")
+                        remove_file_verified(session, remote_path)
 
         if stage == InstallStage.ACTIVATING.value:
             health = inspect_tablet_health(session, inventory)
@@ -1143,7 +897,7 @@ def _rollback_transaction(
                             f"Rollback restart was interrupted while xochitl stayed on PID {rb_pre_pid}; "
                             "refusing blind restart. Inspect tablet and pass --rollback --retry-activate to retry."
                         )
-                    _check_no_start_in_flight(session)
+                    check_no_start_in_flight(session)
                     check_unsafe_qmds_absent(session, inventory.unsafe_qmds, error_cls=ActivationError)
                     session.run_mutating(REMOTE_START_CMD, timeout=90)
                     after = inspect_tablet_health(session, inventory)
@@ -1174,11 +928,11 @@ def _rollback_transaction(
                 or (pre_start_pid is not None and health.xochitl_pid != pre_start_pid)
                 or health.xovi_state != "injected"
             ):
-                _check_no_start_in_flight(session)
+                check_no_start_in_flight(session)
                 check_unsafe_qmds_absent(session, inventory.unsafe_qmds, error_cls=ActivationError)
                 prev_pid = health.xochitl_pid
                 tx["rollback_pre_start_pid"] = prev_pid
-                _save_transaction(session, tx)
+                save_transaction(session, tx)
                 session.run_mutating(REMOTE_START_CMD, timeout=90)
                 after = inspect_tablet_health(session, inventory)
                 if (
@@ -1222,7 +976,7 @@ def _rollback_transaction(
     finally:
         if lock_held:
             try:
-                _release_writer_lock(session, writer_id)
+                release_writer_lock(session, writer_id)
             except TabletError:
                 pass
 
@@ -1237,6 +991,12 @@ def _build_fresh_plan(
     doctor_cmd: Path | None,
 ) -> tuple[dict[str, Any], dict[str, bytes]]:
     if session.exists(LOCK_DIR) or session.exists(TRANSACTION_PATH):
+        active_op = peek_active_operation(session)
+        if active_op == "uninstall":
+            raise LockError(
+                f"An active writer lock or unfinished uninstall transaction already exists on the tablet "
+                f"({LOCK_DIR} / {TRANSACTION_PATH}). Run uninstall.py --resume to finish recovery."
+            )
         raise LockError(
             f"An active writer lock or unfinished transaction already exists on the tablet "
             f"({LOCK_DIR} / {TRANSACTION_PATH}). Run --resume to continue or --rollback to revert."
@@ -1254,7 +1014,7 @@ def _build_fresh_plan(
     total_payload_bytes = sum(p.size_bytes for p in local_payloads.values())
     if upstream_bettertoc_payload is not None:
         total_payload_bytes += upstream_bettertoc_payload.size_bytes
-    warnings = _validate_health_for_preflight(health, inventory, total_payload_bytes)
+    warnings = validate_health_for_preflight(health, inventory, total_payload_bytes)
 
     bt_sha = session.sha256_file(REMOTE_BETTERTOC)
     pinned_bt_sha = inventory.pinned_bettertoc["sha256"]
@@ -1339,7 +1099,9 @@ def _build_fresh_plan(
         )
 
     if session.exists(BASELINE_DIR):
-        verify_backup_dir(session, BASELINE_DIR, required_paths=_required_baseline_paths(inventory))
+        verify_backup_dir(session, BASELINE_DIR, required_paths=required_baseline_paths(inventory))
+    if session.exists(INSTALLED_STATE_PATH):
+        load_installed_state(session)
 
     timestamp = time.strftime("%Y%m%d-%H%M%S")
     run_id = f"{timestamp}-{secrets.token_hex(4)}"
@@ -1351,6 +1113,7 @@ def _build_fresh_plan(
 
     tx: dict[str, Any] = {
         "schema_version": 1,
+        "operation": "install",
         "run_id": run_id,
         "created_at": timestamp,
         "package_version": version(),
@@ -1441,7 +1204,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         raise PreflightError("--no-activate and --rollback cannot be combined")
 
     inventory = ReleaseInventory.load(script_dir())
-    doctor_cmd = _resolve_doctor_cmd(args.doctor_cmd)
+    doctor_cmd = resolve_doctor_cmd(script_dir(), args.doctor_cmd)
     writer_id = secrets.token_hex(8)
 
     if args.rollback:
@@ -1507,7 +1270,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     for warning in tx["warnings"]:
         print(f"WARNING: {warning}", file=sys.stderr)
 
-    _acquire_lock(
+    acquire_lock(
         session,
         writer_id=writer_id,
         operation="install",
@@ -1516,7 +1279,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     lock_held = True
     try:
-        _save_transaction(session, tx)
+        save_transaction(session, tx)
         _run_staging(session, tx, plan_bytes)
         _run_backup(session, inventory, tx)
         _run_apply(session, inventory, tx)
@@ -1545,7 +1308,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     finally:
         if lock_held:
             try:
-                _release_writer_lock(session, writer_id)
+                release_writer_lock(session, writer_id)
             except TabletError:
                 pass
 

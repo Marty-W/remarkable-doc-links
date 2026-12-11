@@ -4,9 +4,11 @@ from __future__ import annotations
 import fnmatch
 import hashlib
 import json
+import os
 import re
 import secrets
 import shlex
+import socket
 import subprocess
 from dataclasses import dataclass
 from enum import Enum
@@ -24,6 +26,7 @@ RECOVERY_LOCK_DIR = f"{STATE_DIR}/recovery.lock"
 BASELINE_DIR = f"{STATE_DIR}/baseline"
 STAGING_ROOT = f"{STATE_DIR}/staging"
 TRANSACTION_PATH = f"{STATE_DIR}/transaction.json"
+INSTALLED_STATE_PATH = f"{STATE_DIR}/installed.json"
 REMOTE_QMD_DIR = "/home/root/xovi/exthome/qt-resource-rebuilder"
 REMOTE_EXT_DIR = "/home/root/xovi/extensions.d"
 REMOTE_START_CMD = "/home/root/xovi/start"
@@ -31,6 +34,8 @@ REMOTE_BETTERTOC = f"{REMOTE_QMD_DIR}/betterToc.qmd"
 REMOTE_BROKER = f"{REMOTE_EXT_DIR}/xovi-message-broker.so"
 REMOTE_LIBRARIAN = f"{REMOTE_EXT_DIR}/librarian-aarch64.so"
 MIN_HOME_AVAIL_KB = 10240
+INSTALL_LOCK_OPERATIONS = frozenset({"install", "resume", "rollback"})
+UNINSTALL_LOCK_OPERATIONS = frozenset({"uninstall", "uninstall-resume"})
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PCT_RE = re.compile(r"^([0-9]+)%$")
@@ -47,6 +52,15 @@ class InstallStage(str, Enum):
     BACKED_UP = "BACKED_UP"
     APPLYING = "APPLYING"
     APPLIED = "APPLIED"
+    ACTIVATING = "ACTIVATING"
+    VERIFIED = "VERIFIED"
+
+
+class UninstallStage(str, Enum):
+    PREFLIGHT = "PREFLIGHT"
+    LOCKED = "LOCKED"
+    RESTORING = "RESTORING"
+    RESTORED = "RESTORED"
     ACTIVATING = "ACTIVATING"
     VERIFIED = "VERIFIED"
 
@@ -703,9 +717,18 @@ def check_unsafe_qmds_absent(
 
 
 def backup_entry_path(backup_dir: str, backup_name: str) -> str:
-    if not backup_name or backup_name.startswith("/") or ".." in Path(backup_name).parts:
+    if (
+        not backup_name
+        or backup_name.startswith("/")
+        or "\\" in backup_name
+        or ".." in Path(backup_name).parts
+        or Path(backup_name).name in ("", ".", "..")
+    ):
         raise PreflightError(f"Invalid backup_name in manifest: {backup_name!r}")
     if backup_name.startswith("files/"):
+        rel = backup_name[len("files/"):]
+        if not rel or rel.startswith("/"):
+            raise PreflightError(f"Invalid backup_name in manifest: {backup_name!r}")
         return f"{backup_dir}/{backup_name}"
     return f"{backup_dir}/files/{backup_name}"
 
@@ -716,6 +739,10 @@ def verify_backup_dir(
     *,
     required_paths: set[str] | frozenset[str] | None = None,
     expected_entries: dict[str, tuple[bool, str | None]] | None = None,
+    expected_package: str | None = None,
+    require_baseline: bool = False,
+    allowed_remote_paths: set[str] | frozenset[str] | None = None,
+    unsafe_qmds: tuple[str, ...] = ("openDocumentListener.qmd", "floating.qmd"),
 ) -> dict[str, Any]:
     manifest_path = f"{backup_dir}/manifest.json"
     try:
@@ -734,11 +761,19 @@ def verify_backup_dir(
         raise PreflightError(
             f"Backup manifest at {manifest_path} has unsupported schema_version: {manifest.get('schema_version')!r}"
         )
+    if expected_package is not None and manifest.get("package") != expected_package:
+        raise PreflightError(
+            f"Backup manifest at {manifest_path} has unexpected package: {manifest.get('package')!r} "
+            f"(expected {expected_package!r})"
+        )
+    if require_baseline and manifest.get("baseline") is not True:
+        raise PreflightError(f"Backup manifest at {manifest_path} is not marked as baseline=true")
 
     files = manifest.get("files")
     if not isinstance(files, list) or not files:
         raise PreflightError(f"Backup manifest at {manifest_path} is missing a non-empty files list")
 
+    unsafe_names = set(unsafe_qmds)
     by_remote_path: dict[str, tuple[bool, str | None]] = {}
     for entry in files:
         if not isinstance(entry, dict):
@@ -750,8 +785,18 @@ def verify_backup_dir(
             raise PreflightError(f"Backup manifest entry missing remote_path in {manifest_path}")
         if remote_path in by_remote_path:
             raise PreflightError(f"Backup manifest contains duplicate remote_path {remote_path} in {manifest_path}")
+        if allowed_remote_paths is not None:
+            if Path(remote_path).name in unsafe_names:
+                raise PreflightError(
+                    f"Backup manifest at {manifest_path} references unsafe QMD path: {remote_path}"
+                )
+            if remote_path not in allowed_remote_paths:
+                raise PreflightError(
+                    f"Backup manifest at {manifest_path} references out-of-scope path: {remote_path}"
+                )
         if not isinstance(backup_name, str) or not backup_name:
             raise PreflightError(f"Backup manifest entry missing backup_name in {manifest_path}")
+        bpath = backup_entry_path(backup_dir, backup_name)
         if not isinstance(existed, bool):
             raise PreflightError(f"Backup manifest entry has non-boolean existed flag in {manifest_path}")
         if existed:
@@ -760,7 +805,6 @@ def verify_backup_dir(
                 raise PreflightError(
                     f"Backup manifest entry for {remote_path} missing valid sha256 in {manifest_path}"
                 )
-            bpath = backup_entry_path(backup_dir, backup_name)
             actual_sha = session.sha256_file(bpath)
             if actual_sha is None:
                 raise PreflightError(f"Backup file missing on tablet: {bpath}")
@@ -770,6 +814,10 @@ def verify_backup_dir(
                 )
             by_remote_path[remote_path] = (True, expected_sha)
         else:
+            if entry.get("sha256") is not None:
+                raise PreflightError(
+                    f"Backup manifest entry for absent {remote_path} must have sha256=null in {manifest_path}"
+                )
             by_remote_path[remote_path] = (False, None)
 
     if required_paths is not None:
@@ -793,6 +841,489 @@ def verify_backup_dir(
                 )
 
     return manifest
+
+
+def resolve_doctor_cmd(script_root: Path, explicit: Path | None) -> Path | None:
+    if explicit is not None:
+        return explicit.resolve()
+    candidate = script_root.parent.parent / "bin" / "doctor"
+    return candidate if candidate.is_file() else None
+
+
+def required_baseline_paths(inventory: ReleaseInventory) -> frozenset[str]:
+    return frozenset(meta["remote_path"] for meta in inventory.owned_qmds.values())
+
+
+def allowed_managed_paths(inventory: ReleaseInventory) -> frozenset[str]:
+    unsafe = set(inventory.unsafe_qmds)
+    candidates = {
+        *(meta["remote_path"] for meta in inventory.owned_qmds.values()),
+        *inventory.legacy_files.values(),
+        REMOTE_BETTERTOC,
+    }
+    return frozenset(p for p in candidates if Path(p).name not in unsafe)
+
+
+def save_transaction(session: RemoteSession, tx: dict[str, Any]) -> None:
+    session.write_text(TRANSACTION_PATH, json.dumps(tx, indent=2, sort_keys=True) + "\n")
+
+
+def _validate_uninstall_targets(targets: Any) -> None:
+    if not isinstance(targets, list) or not targets:
+        raise PreflightError("Uninstall transaction targets must be a non-empty list")
+    for target in targets:
+        if not isinstance(target, dict):
+            raise PreflightError("Uninstall transaction target must be an object")
+        for key in ("remote_path", "backup_name"):
+            val = target.get(key)
+            if not isinstance(val, str) or not val:
+                raise PreflightError(f"Uninstall transaction target missing valid {key}")
+        existed = target.get("baseline_existed")
+        if not isinstance(existed, bool):
+            raise PreflightError("Uninstall transaction target has non-boolean baseline_existed")
+        base_sha = target.get("baseline_sha256")
+        if existed:
+            if not isinstance(base_sha, str) or not SHA256_RE.match(base_sha):
+                raise PreflightError(f"Uninstall transaction target missing valid baseline_sha256 for {target['remote_path']}")
+        elif base_sha is not None:
+            raise PreflightError(f"Uninstall transaction target for absent {target['remote_path']} must have baseline_sha256=null")
+        installed_known = target.get("installed_known")
+        if not isinstance(installed_known, bool):
+            raise PreflightError("Uninstall transaction target has non-boolean installed_known")
+        inst_sha = target.get("installed_sha256")
+        if inst_sha is not None and (not isinstance(inst_sha, str) or not SHA256_RE.match(inst_sha)):
+            raise PreflightError(f"Uninstall transaction target has invalid installed_sha256 for {target['remote_path']}")
+
+
+def load_transaction(
+    session: RemoteSession,
+    *,
+    expected_operation: str | None = None,
+) -> dict[str, Any]:
+    if not session.exists(TRANSACTION_PATH):
+        raise PreflightError(f"No active transaction found at {TRANSACTION_PATH}")
+    try:
+        raw = session.read_text(TRANSACTION_PATH)
+        tx = json.loads(raw)
+    except (TabletError, json.JSONDecodeError) as exc:
+        raise PreflightError(f"Could not read transaction state at {TRANSACTION_PATH}: {exc}") from exc
+    if not isinstance(tx, dict) or tx.get("schema_version") != 1:
+        raise PreflightError(f"Unsupported or invalid transaction state at {TRANSACTION_PATH}")
+
+    operation = tx.get("operation", "install")
+    if operation not in ("install", "uninstall"):
+        raise PreflightError(f"Unknown transaction operation: {operation!r}")
+    if expected_operation is not None and operation != expected_operation:
+        if operation == "uninstall":
+            raise PreflightError(
+                f"Active transaction at {TRANSACTION_PATH} is an uninstall (run_id={tx.get('run_id')}); "
+                "run uninstall.py --resume to finish recovery."
+            )
+        raise PreflightError(
+            f"Active transaction at {TRANSACTION_PATH} is an install (run_id={tx.get('run_id')}); "
+            "run install.py --resume or install.py --rollback."
+        )
+
+    stage = tx.get("stage")
+    if operation == "install":
+        if stage not in {s.value for s in InstallStage}:
+            raise PreflightError(f"Unknown transaction stage: {stage!r}")
+        for key in ("run_id", "staging_dir", "backup_dir", "baseline_dir", "writes", "removals"):
+            if key not in tx:
+                raise PreflightError(f"Transaction missing required field: {key}")
+        if not isinstance(tx["writes"], list) or not isinstance(tx["removals"], list):
+            raise PreflightError("Transaction writes/removals must be lists")
+    else:
+        if stage not in {s.value for s in UninstallStage}:
+            raise PreflightError(f"Unknown uninstall transaction stage: {stage!r}")
+        for key in ("run_id", "manifest_dir", "is_baseline", "targets"):
+            if key not in tx:
+                raise PreflightError(f"Uninstall transaction missing required field: {key}")
+        if not isinstance(tx["manifest_dir"], str) or not tx["manifest_dir"]:
+            raise PreflightError("Uninstall transaction manifest_dir must be a non-empty string")
+        if not isinstance(tx["is_baseline"], bool):
+            raise PreflightError("Uninstall transaction is_baseline must be a boolean")
+        _validate_uninstall_targets(tx["targets"])
+
+    return tx
+
+
+def peek_active_operation(session: RemoteSession) -> str | None:
+    if session.exists(TRANSACTION_PATH):
+        try:
+            parsed = json.loads(session.read_text(TRANSACTION_PATH))
+            if isinstance(parsed, dict):
+                op = parsed.get("operation", "install")
+                if op in ("install", "uninstall"):
+                    return op
+        except (TabletError, json.JSONDecodeError):
+            pass
+    owner_path = f"{LOCK_DIR}/owner.json"
+    if session.exists(owner_path):
+        try:
+            owner = json.loads(session.read_text(owner_path))
+            if isinstance(owner, dict):
+                op = owner.get("operation")
+                if op in UNINSTALL_LOCK_OPERATIONS:
+                    return "uninstall"
+                if op in INSTALL_LOCK_OPERATIONS:
+                    return "install"
+        except (TabletError, json.JSONDecodeError):
+            pass
+    return None
+
+
+def _pid_is_alive(pid: Any) -> bool:
+    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def make_lock_owner(
+    session: RemoteSession,
+    *,
+    writer_id: str,
+    operation: str,
+    run_id: str,
+    created_at: str,
+) -> dict[str, Any]:
+    return {
+        "schema_version": 1,
+        "writer_id": writer_id,
+        "operation": operation,
+        "run_id": run_id,
+        "created_at": created_at,
+        "host": session.host,
+        "user": session.user,
+        "transport": session.transport,
+        "local_host": socket.gethostname(),
+        "pid": os.getpid(),
+    }
+
+
+def acquire_lock(
+    session: RemoteSession,
+    *,
+    writer_id: str,
+    operation: str,
+    run_id: str,
+    created_at: str,
+) -> None:
+    owner_json = json.dumps(
+        make_lock_owner(
+            session,
+            writer_id=writer_id,
+            operation=operation,
+            run_id=run_id,
+            created_at=created_at,
+        ),
+        indent=2,
+        sort_keys=True,
+    )
+    owner_path = f"{LOCK_DIR}/owner.json"
+    cmd = (
+        "umask 077\n"
+        f"mkdir -p {shlex.quote(STATE_DIR)}\n"
+        f"if ! mkdir {shlex.quote(LOCK_DIR)} 2>/dev/null; then\n"
+        "  echo 'writer lock already held' >&2\n"
+        "  exit 17\n"
+        "fi\n"
+        f"printf '%s\\n' {shlex.quote(owner_json)} > {shlex.quote(owner_path)}"
+    )
+    try:
+        session.run_mutating(cmd)
+    except AmbiguousRemoteError:
+        raise
+    except TabletError as exc:
+        raise LockError(f"Could not acquire single-writer lock {LOCK_DIR}: {exc}") from exc
+
+
+def release_writer_lock(session: RemoteSession, writer_id: str) -> None:
+    owner_path = f"{LOCK_DIR}/owner.json"
+    cmd = (
+        f"if [ -f {shlex.quote(owner_path)} ] && grep -q {shlex.quote(writer_id)} {shlex.quote(owner_path)} 2>/dev/null; then\n"
+        f"  rm -rf {shlex.quote(LOCK_DIR)}\n"
+        "fi"
+    )
+    session.run_mutating(cmd)
+
+
+def acquire_lock_for_recovery(
+    session: RemoteSession,
+    *,
+    writer_id: str,
+    operation: str,
+    run_id: str,
+    created_at: str,
+    break_stale_lock: bool,
+    allowed_stale_operations: frozenset[str] | None = None,
+) -> tuple[bool, dict[str, Any] | None]:
+    try:
+        acquire_lock(
+            session,
+            writer_id=writer_id,
+            operation=operation,
+            run_id=run_id,
+            created_at=created_at,
+        )
+        return False, None
+    except LockError:
+        pass
+
+    try:
+        session.run_mutating(
+            "umask 077\n"
+            f"mkdir -p {shlex.quote(STATE_DIR)}\n"
+            f"if ! mkdir {shlex.quote(RECOVERY_LOCK_DIR)} 2>/dev/null; then\n"
+            "  echo 'concurrent recovery already holds recovery lock' >&2\n"
+            "  exit 17\n"
+            "fi"
+        )
+    except AmbiguousRemoteError:
+        raise
+    except TabletError as exc:
+        raise LockError(f"Another recovery process is already active ({RECOVERY_LOCK_DIR}): {exc}") from exc
+
+    try:
+        if not session.exists(LOCK_DIR):
+            acquire_lock(
+                session,
+                writer_id=writer_id,
+                operation=operation,
+                run_id=run_id,
+                created_at=created_at,
+            )
+            return False, None
+
+        if not session.is_dir(LOCK_DIR):
+            raise LockError(f"Writer lock path {LOCK_DIR} is not a directory")
+
+        owner_path = f"{LOCK_DIR}/owner.json"
+        owner: dict[str, Any] | None = None
+        if session.exists(owner_path):
+            try:
+                parsed = json.loads(session.read_text(owner_path))
+                if isinstance(parsed, dict):
+                    owner = parsed
+            except (TabletError, json.JSONDecodeError):
+                owner = None
+
+        local_host = socket.gethostname()
+        stale_confirmed = False
+        if owner is not None and owner.get("local_host") == local_host and isinstance(owner.get("pid"), int):
+            if _pid_is_alive(owner["pid"]):
+                raise LockError(
+                    f"Writer lock {LOCK_DIR} is held by live local process "
+                    f"pid={owner['pid']} (operation={owner.get('operation')}, run_id={owner.get('run_id')})"
+                )
+            stale_confirmed = True
+
+        if owner is not None and allowed_stale_operations is not None:
+            owner_op = owner.get("operation")
+            if isinstance(owner_op, str) and owner_op not in allowed_stale_operations:
+                if owner_op in UNINSTALL_LOCK_OPERATIONS:
+                    hint = "run uninstall.py --resume"
+                elif owner_op in INSTALL_LOCK_OPERATIONS:
+                    hint = "run install.py --resume or install.py --rollback"
+                else:
+                    hint = "inspect writer.lock/owner.json before continuing"
+                raise LockError(
+                    f"Writer lock {LOCK_DIR} belongs to operation {owner_op!r} (run_id={owner.get('run_id')}); "
+                    f"refusing cross-operation takeover ({hint})."
+                )
+
+        if not stale_confirmed and not break_stale_lock:
+            detail = (
+                f"host={owner.get('local_host')!r} pid={owner.get('pid')!r}"
+                if owner is not None
+                else "missing/unreadable owner.json"
+            )
+            raise LockError(
+                f"Writer lock {LOCK_DIR} cannot be verified stale ({detail}). "
+                "Confirm no other writer is running and re-run with --break-stale-lock."
+            )
+
+        new_owner = make_lock_owner(
+            session,
+            writer_id=writer_id,
+            operation=operation,
+            run_id=run_id,
+            created_at=created_at,
+        )
+        session.write_text(owner_path, json.dumps(new_owner, indent=2, sort_keys=True) + "\n")
+        return True, owner
+    finally:
+        try:
+            session.run_mutating(f"rm -rf {shlex.quote(RECOVERY_LOCK_DIR)}")
+        except TabletError:
+            pass
+
+
+def check_no_start_in_flight(session: RemoteSession) -> None:
+    res = session.run("ps 2>/dev/null | grep '[x]ovi/start' || true")
+    if res.stdout.strip():
+        raise ActivationError(
+            f"{REMOTE_START_CMD} appears to still be running on the tablet; refusing to start a second copy"
+        )
+
+
+def validate_health_for_preflight(
+    health: TabletHealth,
+    inventory: ReleaseInventory,
+    required_payload_bytes: int,
+) -> list[str]:
+    if health.firmware not in inventory.supported_firmwares:
+        raise PreflightError(
+            f"Unsupported tablet firmware {health.firmware!r} "
+            f"(supported: {', '.join(inventory.supported_firmwares)})"
+        )
+    if health.architecture not in inventory.supported_architectures:
+        raise PreflightError(
+            f"Unsupported tablet architecture {health.architecture!r} "
+            f"(supported: {', '.join(inventory.supported_architectures)})"
+        )
+    if health.rootfs_use_pct >= 95:
+        raise PreflightError(f"Insufficient rootfs space: / is {health.rootfs_use_pct}% full")
+    if health.home_use_pct >= 95:
+        raise PreflightError(f"Insufficient /home/root space: /home/root is {health.home_use_pct}% full")
+    required_kb = MIN_HOME_AVAIL_KB + max(64, (required_payload_bytes * 4 + 1023) // 1024)
+    if health.home_avail_kb < required_kb:
+        raise PreflightError(
+            f"Insufficient free space on /home/root: {health.home_avail_kb} KB available, need at least {required_kb} KB"
+        )
+    if not health.xovi_start_executable:
+        raise PreflightError(f"XOVI start script missing or not executable: {REMOTE_START_CMD}")
+    if not health.qmd_dir_exists:
+        raise PreflightError(f"qt-resource-rebuilder QMD directory missing: {REMOTE_QMD_DIR}")
+    if not health.xochitl_active or health.xochitl_pid <= 0:
+        raise PreflightError(
+            f"xochitl must be active with a valid MainPID "
+            f"(active={health.xochitl_active}, pid={health.xochitl_pid})"
+        )
+    if health.unsafe_qmds_present:
+        raise PreflightError(
+            f"Unsafe QMD(s) live in {REMOTE_QMD_DIR}: {', '.join(health.unsafe_qmds_present)}. "
+            "Remove them before modifying files or restarting XOVI."
+        )
+
+    warnings: list[str] = []
+    if not health.librarian_present or not health.broker_present:
+        missing = []
+        if not health.broker_present:
+            missing.append("xovi-message-broker.so")
+        if not health.librarian_present:
+            missing.append("librarian-aarch64.so")
+        warnings.append(
+            f"optional {', '.join(missing)} missing; Create linked note unavailable, ordinary links work"
+        )
+    return warnings
+
+
+def restore_file_atomically(
+    session: RemoteSession,
+    backup_file: str,
+    remote_path: str,
+    expected_sha: str,
+    tmp_path: str,
+) -> None:
+    parent = str(Path(remote_path).parent)
+    session.run_mutating(
+        f"mkdir -p {shlex.quote(parent)}\n"
+        f"rm -f {shlex.quote(tmp_path)}\n"
+        f"cp -p {shlex.quote(backup_file)} {shlex.quote(tmp_path)}"
+    )
+    tmp_sha = session.sha256_file(tmp_path)
+    if tmp_sha != expected_sha:
+        session.run_mutating(f"rm -f {shlex.quote(tmp_path)}")
+        raise TabletError(
+            f"Restore copy verification failed for {tmp_path}: got {tmp_sha}, expected {expected_sha}"
+        )
+    session.run_mutating(f"mv {shlex.quote(tmp_path)} {shlex.quote(remote_path)}")
+    live_after = session.sha256_file(remote_path)
+    if live_after != expected_sha:
+        raise TabletError(
+            f"Post-restore verification failed for {remote_path}: got {live_after}, expected {expected_sha}"
+        )
+
+
+def remove_file_verified(session: RemoteSession, remote_path: str) -> None:
+    session.run_mutating(f"rm -f {shlex.quote(remote_path)}")
+    if session.sha256_file(remote_path) is not None:
+        raise TabletError(f"Failed to remove file: {remote_path}")
+
+
+def load_installed_state(session: RemoteSession) -> dict[str, Any] | None:
+    if not session.exists(INSTALLED_STATE_PATH):
+        return None
+    session.sha256_file(INSTALLED_STATE_PATH)
+    try:
+        raw = session.read_text(INSTALLED_STATE_PATH)
+        data = json.loads(raw)
+    except (TabletError, json.JSONDecodeError) as exc:
+        raise PreflightError(f"Installed state manifest unreadable at {INSTALLED_STATE_PATH}: {exc}") from exc
+
+    if not isinstance(data, dict):
+        raise PreflightError(f"Installed state manifest must be a JSON object: {INSTALLED_STATE_PATH}")
+    if data.get("schema_version") != 1:
+        raise PreflightError(
+            f"Installed state manifest at {INSTALLED_STATE_PATH} has unsupported schema_version: "
+            f"{data.get('schema_version')!r}"
+        )
+    baseline_run_id = data.get("baseline_run_id")
+    if baseline_run_id is not None and (not isinstance(baseline_run_id, str) or not baseline_run_id):
+        raise PreflightError(f"Installed state manifest has invalid baseline_run_id in {INSTALLED_STATE_PATH}")
+
+    files = data.get("files")
+    if not isinstance(files, dict) or not files:
+        raise PreflightError(f"Installed state manifest at {INSTALLED_STATE_PATH} missing valid files map")
+    for remote_path, digest in files.items():
+        if not isinstance(remote_path, str) or not remote_path.startswith("/"):
+            raise PreflightError(
+                f"Installed state manifest contains invalid path {remote_path!r} in {INSTALLED_STATE_PATH}"
+            )
+        if digest is not None and (not isinstance(digest, str) or not SHA256_RE.match(digest)):
+            raise PreflightError(
+                f"Installed state manifest has invalid sha256 for {remote_path} in {INSTALLED_STATE_PATH}"
+            )
+    return data
+
+
+def record_installed_state(
+    session: RemoteSession,
+    *,
+    package: str,
+    version: str,
+    run_id: str,
+    baseline_run_id: str | None,
+    updates: dict[str, str | None],
+) -> None:
+    existing = load_installed_state(session)
+    files: dict[str, str | None] = dict(existing["files"]) if existing is not None else {}
+    for remote_path, digest in updates.items():
+        if digest is not None and not SHA256_RE.match(digest):
+            raise PreflightError(f"Invalid sha256 while recording installed state for {remote_path}: {digest!r}")
+        files[remote_path] = digest
+
+    kept_baseline_run_id = (
+        existing.get("baseline_run_id")
+        if existing is not None and existing.get("baseline_run_id")
+        else baseline_run_id
+    )
+    payload: dict[str, Any] = {
+        "schema_version": 1,
+        "package": package,
+        "version": version,
+        "run_id": run_id,
+        "baseline_run_id": kept_baseline_run_id,
+        "files": files,
+    }
+    session.write_text(INSTALLED_STATE_PATH, json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def run_builtin_doctor(
