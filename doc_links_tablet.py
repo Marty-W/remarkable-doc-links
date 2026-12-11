@@ -343,6 +343,7 @@ class RemoteSession:
     user: str
     transport: str
     timeout: int = DEFAULT_TIMEOUT
+    recovery_hint: str = "inspect and run --resume or --rollback"
 
     @property
     def target(self) -> str:
@@ -361,6 +362,7 @@ class RemoteSession:
         try:
             completed = subprocess.run(
                 argv,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 capture_output=True,
                 timeout=eff_timeout,
@@ -388,6 +390,7 @@ class RemoteSession:
         try:
             completed = subprocess.run(
                 argv,
+                stdin=subprocess.DEVNULL,
                 text=True,
                 capture_output=True,
                 timeout=eff_timeout,
@@ -397,14 +400,14 @@ class RemoteSession:
         except subprocess.TimeoutExpired as exc:
             raise AmbiguousRemoteError(
                 f"{self.transport}: mutating command timed out after {eff_timeout}s; "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             ) from exc
 
         if completed.returncode == 255:
             detail = (completed.stderr or completed.stdout or "exit 255").strip()
             raise AmbiguousRemoteError(
                 f"{self.transport}: connection dropped during mutating command ({detail}); "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             )
 
         found, cleaned = _strip_sentinel(completed.stdout, marker)
@@ -412,7 +415,7 @@ class RemoteSession:
             if found:
                 raise AmbiguousRemoteError(
                     f"{self.transport}: mutating command emitted completion sentinel but exited {completed.returncode}; "
-                    "remote state is ambiguous, inspect and run --resume or --rollback"
+                    f"remote state is ambiguous, {self.recovery_hint}"
                 )
             detail = (completed.stderr or completed.stdout or f"exit {completed.returncode}").strip()
             raise TabletError(f"{self.transport}: {detail}")
@@ -420,7 +423,7 @@ class RemoteSession:
         if not found:
             raise AmbiguousRemoteError(
                 f"{self.transport}: mutating command exited 0 without completion sentinel; "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             )
         return cleaned
 
@@ -453,7 +456,7 @@ class RemoteSession:
         except subprocess.TimeoutExpired as exc:
             raise AmbiguousRemoteError(
                 f"{self.transport}: remote write timed out after {eff_timeout}s for {remote_path}; "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             ) from exc
 
         stdout = _decode_stream(completed.stdout)
@@ -462,14 +465,15 @@ class RemoteSession:
             detail = (stderr or stdout or "exit 255").strip()
             raise AmbiguousRemoteError(
                 f"{self.transport}: connection dropped during write to {remote_path} ({detail}); "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             )
 
         found, _ = _strip_sentinel(stdout, marker)
         if completed.returncode != 0:
             if found:
                 raise AmbiguousRemoteError(
-                    f"{self.transport}: write to {remote_path} emitted completion sentinel but exited {completed.returncode}"
+                    f"{self.transport}: write to {remote_path} emitted completion sentinel but exited {completed.returncode}; "
+                    f"remote state is ambiguous, {self.recovery_hint}"
                 )
             detail = (stderr or stdout or f"exit {completed.returncode}").strip()
             raise TabletError(f"{self.transport}: remote write failed for {remote_path}: {detail}")
@@ -477,7 +481,7 @@ class RemoteSession:
         if not found:
             raise AmbiguousRemoteError(
                 f"{self.transport}: write to {remote_path} exited 0 without completion sentinel; "
-                "remote state is ambiguous, inspect and run --resume or --rollback"
+                f"remote state is ambiguous, {self.recovery_hint}"
             )
 
     def write_text(self, remote_path: str, content: str, *, timeout: int | None = None) -> None:
@@ -532,6 +536,8 @@ def select_transport(
     user: str,
     transport_pref: str,
     timeout: int = DEFAULT_TIMEOUT,
+    *,
+    recovery_hint: str = "inspect and run --resume or --rollback",
 ) -> RemoteSession:
     if transport_pref == "ssh":
         candidates = ["ssh"]
@@ -545,7 +551,13 @@ def select_transport(
     errors: list[str] = []
     probe_token = f"__DOCLINKS_PROBE__:{secrets.token_hex(8)}"
     for transport in candidates:
-        session = RemoteSession(host=host, user=user, transport=transport, timeout=timeout)
+        session = RemoteSession(
+            host=host,
+            user=user,
+            transport=transport,
+            timeout=timeout,
+            recovery_hint=recovery_hint,
+        )
         try:
             res = session.run(f"printf '{probe_token}\\n'", timeout=timeout)
             if res.stdout.strip() == probe_token:
@@ -733,6 +745,47 @@ def backup_entry_path(backup_dir: str, backup_name: str) -> str:
     return f"{backup_dir}/files/{backup_name}"
 
 
+def _verify_no_unreferenced_backup_files(
+    session: RemoteSession,
+    backup_dir: str,
+    referenced_backup_paths: set[str],
+) -> None:
+    files_dir = f"{backup_dir}/files"
+    cmd = (
+        f"d={shlex.quote(files_dir)}\n"
+        'if [ -L "$d" ]; then\n'
+        "  printf '__FILES_NOT_DIR__\\n'\n"
+        'elif [ -d "$d" ]; then\n'
+        '  cd "$d" && find . -print\n'
+        'elif [ -e "$d" ]; then\n'
+        "  printf '__FILES_NOT_DIR__\\n'\n"
+        "fi\n"
+        "printf '__FILES_END__\\n'"
+    )
+    res = session.run(cmd)
+    lines = res.stdout.splitlines()
+    if not lines or lines[-1].strip() != "__FILES_END__":
+        raise PreflightError(f"Could not inspect backup files directory under {backup_dir}")
+    body = lines[:-1]
+    if "__FILES_NOT_DIR__" in body:
+        raise PreflightError(f"Backup files path is not a directory: {files_dir}")
+
+    unreferenced: list[str] = []
+    for raw in body:
+        entry = raw.strip()
+        if not entry or entry == ".":
+            continue
+        rel = entry[2:] if entry.startswith("./") else entry
+        full = f"{files_dir}/{rel}"
+        if full not in referenced_backup_paths:
+            unreferenced.append(rel)
+    if unreferenced:
+        raise PreflightError(
+            f"Backup directory {backup_dir} contains unreferenced file(s) not declared in manifest.json: "
+            + ", ".join(sorted(unreferenced))
+        )
+
+
 def verify_backup_dir(
     session: RemoteSession,
     backup_dir: str,
@@ -743,6 +796,7 @@ def verify_backup_dir(
     require_baseline: bool = False,
     allowed_remote_paths: set[str] | frozenset[str] | None = None,
     unsafe_qmds: tuple[str, ...] = ("openDocumentListener.qmd", "floating.qmd"),
+    check_unreferenced_files: bool = True,
 ) -> dict[str, Any]:
     manifest_path = f"{backup_dir}/manifest.json"
     try:
@@ -775,6 +829,7 @@ def verify_backup_dir(
 
     unsafe_names = set(unsafe_qmds)
     by_remote_path: dict[str, tuple[bool, str | None]] = {}
+    referenced_backup_paths: set[str] = set()
     for entry in files:
         if not isinstance(entry, dict):
             raise PreflightError(f"Backup manifest at {manifest_path} contains a non-object entry")
@@ -813,6 +868,7 @@ def verify_backup_dir(
                     f"Backup file checksum mismatch at {bpath}: got {actual_sha}, expected {expected_sha}"
                 )
             by_remote_path[remote_path] = (True, expected_sha)
+            referenced_backup_paths.add(bpath)
         else:
             if entry.get("sha256") is not None:
                 raise PreflightError(
@@ -839,6 +895,9 @@ def verify_backup_dir(
                     f"Backup manifest entry mismatch for {remote_path} in {manifest_path}: "
                     f"got existed={got_existed} sha256={got_sha}, expected existed={want_existed} sha256={want_sha}"
                 )
+
+    if check_unreferenced_files:
+        _verify_no_unreferenced_backup_files(session, backup_dir, referenced_backup_paths)
 
     return manifest
 
@@ -1054,6 +1113,139 @@ def release_writer_lock(session: RemoteSession, writer_id: str) -> None:
     session.run_mutating(cmd)
 
 
+def _acquire_recovery_lock(
+    session: RemoteSession,
+    *,
+    writer_id: str,
+    operation: str,
+    run_id: str,
+    created_at: str,
+    break_stale_lock: bool,
+) -> None:
+    rec_owner_path = f"{RECOVERY_LOCK_DIR}/owner.json"
+    rec_owner_json = json.dumps(
+        make_lock_owner(
+            session,
+            writer_id=writer_id,
+            operation=f"{operation}:recovery",
+            run_id=run_id,
+            created_at=created_at,
+        ),
+        indent=2,
+        sort_keys=True,
+    )
+    create_cmd = (
+        "umask 077\n"
+        f"mkdir -p {shlex.quote(STATE_DIR)}\n"
+        f"if ! mkdir {shlex.quote(RECOVERY_LOCK_DIR)} 2>/dev/null; then\n"
+        "  echo 'concurrent recovery already holds recovery lock' >&2\n"
+        "  exit 17\n"
+        "fi\n"
+        f"printf '%s\\n' {shlex.quote(rec_owner_json)} > {shlex.quote(rec_owner_path)}"
+    )
+    try:
+        session.run_mutating(create_cmd)
+        return
+    except AmbiguousRemoteError:
+        raise
+    except TabletError:
+        pass
+
+    if not session.exists(RECOVERY_LOCK_DIR):
+        try:
+            session.run_mutating(create_cmd)
+            return
+        except AmbiguousRemoteError:
+            raise
+        except TabletError as exc:
+            raise LockError(f"Another recovery process is already active ({RECOVERY_LOCK_DIR}): {exc}") from exc
+
+    if not session.is_dir(RECOVERY_LOCK_DIR):
+        raise LockError(f"Recovery lock path {RECOVERY_LOCK_DIR} is not a directory")
+
+    rec_owner: dict[str, Any] | None = None
+    has_owner_file = session.exists(rec_owner_path)
+    if has_owner_file:
+        try:
+            parsed = json.loads(session.read_text(rec_owner_path))
+            if isinstance(parsed, dict):
+                rec_owner = parsed
+        except (TabletError, json.JSONDecodeError):
+            rec_owner = None
+
+    local_host = socket.gethostname()
+    rec_stale_confirmed = False
+    if rec_owner is not None and rec_owner.get("local_host") == local_host and isinstance(rec_owner.get("pid"), int):
+        if _pid_is_alive(rec_owner["pid"]):
+            raise LockError(
+                f"Another recovery process is active ({RECOVERY_LOCK_DIR}, "
+                f"pid={rec_owner['pid']}, operation={rec_owner.get('operation')})"
+            )
+        rec_stale_confirmed = True
+
+    if not rec_stale_confirmed and not break_stale_lock:
+        detail = (
+            f"host={rec_owner.get('local_host')!r} pid={rec_owner.get('pid')!r}"
+            if rec_owner is not None
+            else "missing/unreadable owner.json"
+        )
+        raise LockError(
+            f"Recovery lock {RECOVERY_LOCK_DIR} cannot be verified stale ({detail}). "
+            "Confirm no other recovery process is running and re-run with --break-stale-lock."
+        )
+
+    stale_tmp = f"{RECOVERY_LOCK_DIR}.stale.{writer_id}"
+    old_writer_id = rec_owner.get("writer_id") if rec_owner is not None else None
+    guard_lines: list[str] = []
+    if isinstance(old_writer_id, str) and old_writer_id:
+        guard_lines.append(
+            f"if [ ! -f {shlex.quote(rec_owner_path)} ] || ! grep -q {shlex.quote(old_writer_id)} {shlex.quote(rec_owner_path)} 2>/dev/null; then\n"
+            "  echo 'recovery lock owner changed concurrently' >&2\n"
+            "  exit 17\n"
+            "fi"
+        )
+    elif not has_owner_file:
+        guard_lines.append(
+            f"if [ -e {shlex.quote(rec_owner_path)} ] || [ -L {shlex.quote(rec_owner_path)} ]; then\n"
+            "  echo 'recovery lock owner appeared concurrently' >&2\n"
+            "  exit 17\n"
+            "fi"
+        )
+
+    reclaim_cmd = "\n".join(
+        [
+            "umask 077",
+            *guard_lines,
+            f"rm -rf {shlex.quote(stale_tmp)}",
+            f"if ! mv {shlex.quote(RECOVERY_LOCK_DIR)} {shlex.quote(stale_tmp)} 2>/dev/null; then",
+            "  echo 'recovery lock changed concurrently' >&2",
+            "  exit 17",
+            "fi",
+            f"rm -rf {shlex.quote(stale_tmp)}",
+            f"if ! mkdir {shlex.quote(RECOVERY_LOCK_DIR)} 2>/dev/null; then",
+            "  echo 'concurrent recovery acquired recovery lock' >&2",
+            "  exit 17",
+            "fi",
+            f"printf '%s\\n' {shlex.quote(rec_owner_json)} > {shlex.quote(rec_owner_path)}",
+        ]
+    )
+    try:
+        session.run_mutating(reclaim_cmd)
+    except AmbiguousRemoteError:
+        raise
+    except TabletError as exc:
+        raise LockError(f"Could not reclaim stale recovery lock {RECOVERY_LOCK_DIR}: {exc}") from exc
+
+
+def _release_recovery_lock(session: RemoteSession, writer_id: str) -> None:
+    rec_owner_path = f"{RECOVERY_LOCK_DIR}/owner.json"
+    session.run_mutating(
+        f"if [ -f {shlex.quote(rec_owner_path)} ] && grep -q {shlex.quote(writer_id)} {shlex.quote(rec_owner_path)} 2>/dev/null; then\n"
+        f"  rm -rf {shlex.quote(RECOVERY_LOCK_DIR)}\n"
+        "fi"
+    )
+
+
 def acquire_lock_for_recovery(
     session: RemoteSession,
     *,
@@ -1076,19 +1268,14 @@ def acquire_lock_for_recovery(
     except LockError:
         pass
 
-    try:
-        session.run_mutating(
-            "umask 077\n"
-            f"mkdir -p {shlex.quote(STATE_DIR)}\n"
-            f"if ! mkdir {shlex.quote(RECOVERY_LOCK_DIR)} 2>/dev/null; then\n"
-            "  echo 'concurrent recovery already holds recovery lock' >&2\n"
-            "  exit 17\n"
-            "fi"
-        )
-    except AmbiguousRemoteError:
-        raise
-    except TabletError as exc:
-        raise LockError(f"Another recovery process is already active ({RECOVERY_LOCK_DIR}): {exc}") from exc
+    _acquire_recovery_lock(
+        session,
+        writer_id=writer_id,
+        operation=operation,
+        run_id=run_id,
+        created_at=created_at,
+        break_stale_lock=break_stale_lock,
+    )
 
     try:
         if not session.exists(LOCK_DIR):
@@ -1160,7 +1347,7 @@ def acquire_lock_for_recovery(
         return True, owner
     finally:
         try:
-            session.run_mutating(f"rm -rf {shlex.quote(RECOVERY_LOCK_DIR)}")
+            _release_recovery_lock(session, writer_id)
         except TabletError:
             pass
 
@@ -1278,6 +1465,13 @@ def load_installed_state(session: RemoteSession) -> dict[str, Any] | None:
     baseline_run_id = data.get("baseline_run_id")
     if baseline_run_id is not None and (not isinstance(baseline_run_id, str) or not baseline_run_id):
         raise PreflightError(f"Installed state manifest has invalid baseline_run_id in {INSTALLED_STATE_PATH}")
+    baseline_manifest_sha256 = data.get("baseline_manifest_sha256")
+    if baseline_manifest_sha256 is not None and (
+        not isinstance(baseline_manifest_sha256, str) or not SHA256_RE.match(baseline_manifest_sha256)
+    ):
+        raise PreflightError(
+            f"Installed state manifest has invalid baseline_manifest_sha256 in {INSTALLED_STATE_PATH}"
+        )
 
     files = data.get("files")
     if not isinstance(files, dict) or not files:
@@ -1301,9 +1495,11 @@ def record_installed_state(
     version: str,
     run_id: str,
     baseline_run_id: str | None,
+    baseline_manifest_sha256: str | None = None,
     updates: dict[str, str | None],
+    reset: bool = False,
 ) -> None:
-    existing = load_installed_state(session)
+    existing = None if reset else load_installed_state(session)
     files: dict[str, str | None] = dict(existing["files"]) if existing is not None else {}
     for remote_path, digest in updates.items():
         if digest is not None and not SHA256_RE.match(digest):
@@ -1315,12 +1511,18 @@ def record_installed_state(
         if existing is not None and existing.get("baseline_run_id")
         else baseline_run_id
     )
+    kept_baseline_manifest_sha = (
+        existing.get("baseline_manifest_sha256")
+        if existing is not None and existing.get("baseline_manifest_sha256")
+        else baseline_manifest_sha256
+    )
     payload: dict[str, Any] = {
         "schema_version": 1,
         "package": package,
         "version": version,
         "run_id": run_id,
         "baseline_run_id": kept_baseline_run_id,
+        "baseline_manifest_sha256": kept_baseline_manifest_sha,
         "files": files,
     }
     session.write_text(INSTALLED_STATE_PATH, json.dumps(payload, indent=2, sort_keys=True) + "\n")

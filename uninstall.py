@@ -45,6 +45,7 @@ from doc_links_tablet import (  # noqa: E402
     load_installed_state,
     load_transaction,
     peek_active_operation,
+    record_installed_state,
     release_writer_lock,
     remove_file_verified,
     required_baseline_paths,
@@ -98,6 +99,14 @@ def _load_expected_installed_map(
                     f"Installed state baseline_run_id ({inst_base_id}) does not match "
                     f"baseline manifest run_id ({man_run_id}); refusing to restore. No live files were changed."
                 )
+            inst_base_sha = installed_state.get("baseline_manifest_sha256")
+            if inst_base_sha is not None:
+                actual_base_sha = session.sha256_file(f"{BASELINE_DIR}/manifest.json")
+                if actual_base_sha != inst_base_sha:
+                    raise PreflightError(
+                        f"Baseline manifest checksum mismatch (got {actual_base_sha}, expected {inst_base_sha}); "
+                        "refusing to restore modified or incomplete baseline manifest. No live files were changed."
+                    )
         return dict(installed_state["files"])
 
     local_payloads = inventory.verify_local_bundle()
@@ -185,16 +194,28 @@ def _verify_tx_manifest(
     is_baseline = bool(tx["is_baseline"])
     if not session.is_dir(manifest_dir):
         raise PreflightError(f"Backup directory missing or not a directory: {manifest_dir}")
-    return verify_backup_dir(
+    manifest = verify_backup_dir(
         session,
         manifest_dir,
-        required_paths=required_baseline_paths(inventory) if is_baseline else None,
+        required_paths=required_baseline_paths(inventory),
         expected_entries=_expected_manifest_entries(tx),
         expected_package=inventory.package,
         require_baseline=is_baseline,
         allowed_remote_paths=allowed_managed_paths(inventory),
         unsafe_qmds=inventory.unsafe_qmds,
     )
+    if is_baseline:
+        installed_state = load_installed_state(session)
+        if installed_state is not None:
+            inst_base_sha = installed_state.get("baseline_manifest_sha256")
+            if inst_base_sha is not None:
+                actual_base_sha = session.sha256_file(f"{BASELINE_DIR}/manifest.json")
+                if actual_base_sha != inst_base_sha:
+                    raise PreflightError(
+                        f"Baseline manifest checksum mismatch (got {actual_base_sha}, expected {inst_base_sha}); "
+                        "refusing to restore modified or incomplete baseline manifest."
+                    )
+    return manifest
 
 
 def _run_restore(
@@ -218,6 +239,8 @@ def _run_restore(
         remote_path = str(target["remote_path"])
         tmp_restore = f"{remote_path}.doclinks-uninstall.{run_id}"
         live_sha = session.sha256_file(remote_path)
+        installed_known = bool(target["installed_known"])
+        installed_sha = target["installed_sha256"]
 
         if target["baseline_existed"]:
             expected_sha = str(target["baseline_sha256"])
@@ -225,6 +248,13 @@ def _run_restore(
                 if session.exists(tmp_restore):
                     session.run_mutating(f"rm -f {shlex.quote(tmp_restore)}")
                 continue
+            if not installed_known or live_sha != installed_sha:
+                expected_inst = installed_sha if installed_known else "<unknown>"
+                raise PreflightError(
+                    f"Live file {remote_path} was modified after preflight "
+                    f"(got {live_sha}, expected installed {expected_inst} or baseline {expected_sha}); "
+                    "refusing to overwrite."
+                )
             backup_file = backup_entry_path(manifest_dir, str(target["backup_name"]))
             restore_file_atomically(session, backup_file, remote_path, expected_sha, tmp_restore)
         else:
@@ -232,6 +262,13 @@ def _run_restore(
                 if session.exists(tmp_restore):
                     session.run_mutating(f"rm -f {shlex.quote(tmp_restore)}")
                 continue
+            if not installed_known or live_sha != installed_sha:
+                expected_inst = installed_sha if installed_known else "<unknown>"
+                raise PreflightError(
+                    f"Live file {remote_path} was modified after preflight "
+                    f"(got {live_sha}, expected installed {expected_inst} or absent); "
+                    "refusing to delete."
+                )
             remove_file_verified(session, remote_path)
 
     _verify_live_restored_state(session, tx, error_cls=TabletError)
@@ -291,6 +328,31 @@ def _verify_post_uninstall_activation(
         raise ActivationError(f"Post-uninstall doctor check failed: {exc}") from exc
 
     return health
+
+
+def _sync_installed_state_after_partial_restore(
+    session: RemoteSession,
+    inventory: ReleaseInventory,
+    tx: dict[str, Any],
+) -> None:
+    if tx.get("is_baseline"):
+        return
+    existing = load_installed_state(session)
+    if existing is None:
+        return
+    updates: dict[str, str | None] = {
+        str(target["remote_path"]): target["baseline_sha256"]
+        for target in tx["targets"]
+    }
+    record_installed_state(
+        session,
+        package=inventory.package,
+        version=str(existing.get("version", "")),
+        run_id=str(tx["run_id"]),
+        baseline_run_id=existing.get("baseline_run_id"),
+        baseline_manifest_sha256=existing.get("baseline_manifest_sha256"),
+        updates=updates,
+    )
 
 
 def _cleanup_uninstall_verified(session: RemoteSession, tx: dict[str, Any], writer_id: str) -> None:
@@ -353,6 +415,7 @@ def _run_activate(
         tx,
         doctor_cmd=doctor_cmd,
     )
+    _sync_installed_state_after_partial_restore(session, inventory, tx)
     tx["stage"] = UninstallStage.VERIFIED.value
     save_transaction(session, tx)
     _cleanup_uninstall_verified(session, tx, writer_id)
@@ -387,6 +450,7 @@ def _build_fresh_plan(
     )
     health = inspect_tablet_health(session, inventory)
     validate_health_for_preflight(health, inventory, 0)
+    check_no_start_in_flight(session)
 
     if not session.is_dir(manifest_dir):
         if is_baseline:
@@ -401,7 +465,7 @@ def _build_fresh_plan(
     manifest = verify_backup_dir(
         session,
         manifest_dir,
-        required_paths=required_baseline_paths(inventory) if is_baseline else None,
+        required_paths=required_baseline_paths(inventory),
         expected_package=inventory.package,
         require_baseline=is_baseline,
         allowed_remote_paths=allowed_managed_paths(inventory),
@@ -481,6 +545,8 @@ def _resume_uninstall(
     try:
         if not session.exists(TRANSACTION_PATH):
             if lock_existed:
+                release_writer_lock(session, writer_id)
+                lock_held = False
                 return {
                     "run_id": "orphaned-lock",
                     "manifest_dir": "(none; lock cleared before transaction start)",
@@ -498,6 +564,11 @@ def _resume_uninstall(
             return tx, None
 
         if stage == UninstallStage.ACTIVATING:
+            if no_activate:
+                raise PreflightError(
+                    "Cannot use --no-activate on an uninstall transaction already in ACTIVATING; "
+                    "run uninstall.py --resume to verify or uninstall.py --resume --retry-activate to retry activation."
+                )
             health = inspect_tablet_health(session, inventory)
             pre_start_pid = tx.get("pre_start_pid")
             if (
@@ -517,6 +588,7 @@ def _resume_uninstall(
                     tx,
                     doctor_cmd=doctor_cmd,
                 )
+                _sync_installed_state_after_partial_restore(session, inventory, tx)
                 tx["stage"] = UninstallStage.VERIFIED.value
                 save_transaction(session, tx)
                 _cleanup_uninstall_verified(session, tx, writer_id)
@@ -556,6 +628,7 @@ def _resume_uninstall(
             )
             health = inspect_tablet_health(session, inventory)
             validate_health_for_preflight(health, inventory, 0)
+            check_no_start_in_flight(session)
             _verify_tx_manifest(session, inventory, tx)
             required_bytes = _measure_restore_bytes(session, str(tx["manifest_dir"]), tx["targets"])
             validate_health_for_preflight(health, inventory, required_bytes)
@@ -564,6 +637,8 @@ def _resume_uninstall(
             _verify_live_restored_state(session, tx, error_cls=PreflightError)
 
         if no_activate:
+            release_writer_lock(session, writer_id)
+            lock_held = False
             return tx, None
 
         verified = _run_activate(
@@ -641,13 +716,22 @@ def main(argv: Iterable[str] | None = None) -> int:
         raise PreflightError("--break-stale-lock is only valid with --resume")
     if args.backup_dir is not None and args.resume:
         raise PreflightError("--backup-dir cannot be combined with --resume")
+    if args.no_activate and args.retry_activate:
+        raise PreflightError("--no-activate and --retry-activate cannot be combined")
 
     inventory = ReleaseInventory.load(script_dir())
     doctor_cmd = resolve_doctor_cmd(script_dir(), args.doctor_cmd)
     writer_id = secrets.token_hex(8)
+    uninstall_hint = "inspect and run uninstall.py --resume"
 
     if args.resume:
-        session = select_transport(args.host, args.user, args.transport, timeout=DEFAULT_TIMEOUT)
+        session = select_transport(
+            args.host,
+            args.user,
+            args.transport,
+            timeout=DEFAULT_TIMEOUT,
+            recovery_hint=uninstall_hint,
+        )
         tx, health_after = _resume_uninstall(
             session,
             inventory,
@@ -675,7 +759,13 @@ def main(argv: Iterable[str] | None = None) -> int:
         return 0
 
     manifest_dir, is_baseline = _normalize_manifest_dir(args.backup_dir)
-    session = select_transport(args.host, args.user, args.transport, timeout=DEFAULT_TIMEOUT)
+    session = select_transport(
+        args.host,
+        args.user,
+        args.transport,
+        timeout=DEFAULT_TIMEOUT,
+        recovery_hint=uninstall_hint,
+    )
     tx = _build_fresh_plan(
         session,
         inventory,
@@ -693,10 +783,26 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     lock_held = True
     try:
+        if session.exists(TRANSACTION_PATH):
+            active_op = peek_active_operation(session)
+            if active_op == "install":
+                raise LockError(
+                    f"An unfinished install transaction appeared before start ({TRANSACTION_PATH}). "
+                    "Run install.py --resume or install.py --rollback first."
+                )
+            raise LockError(
+                f"An unfinished uninstall transaction appeared before start ({TRANSACTION_PATH}). "
+                "Run uninstall.py --resume to continue recovery."
+            )
+        check_no_start_in_flight(session)
+        _verify_tx_manifest(session, inventory, tx)
+        _validate_live_targets_for_restore(session, tx)
         save_transaction(session, tx)
-        _run_restore(session, inventory, tx)
+        _run_restore(session, inventory, tx, verify_manifest=False)
 
         if args.no_activate:
+            release_writer_lock(session, writer_id)
+            lock_held = False
             print(
                 f"Restored remarkable-doc-links files from {tx['manifest_dir']} on {session.target} "
                 f"via {session.transport} without activating (transaction {tx['run_id']})"

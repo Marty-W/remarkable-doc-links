@@ -172,17 +172,20 @@ def _expected_backup_entries(tx: dict[str, Any]) -> dict[str, tuple[bool, str | 
     return expected
 
 
-def _read_baseline_run_id(session: RemoteSession) -> str | None:
+def _read_baseline_metadata(session: RemoteSession) -> tuple[str | None, str | None, dict[str, Any] | None]:
     manifest_path = f"{BASELINE_DIR}/manifest.json"
     if not session.exists(manifest_path):
-        return None
+        return None, None, None
+    manifest_sha = session.sha256_file(manifest_path)
     try:
         parsed = json.loads(session.read_text(manifest_path))
     except (TabletError, json.JSONDecodeError):
-        return None
-    if isinstance(parsed, dict) and isinstance(parsed.get("run_id"), str) and parsed["run_id"]:
-        return parsed["run_id"]
-    return None
+        return None, manifest_sha, None
+    if not isinstance(parsed, dict):
+        return None, manifest_sha, None
+    run_id = parsed.get("run_id")
+    baseline_run_id = run_id if isinstance(run_id, str) and run_id else None
+    return baseline_run_id, manifest_sha, parsed
 
 
 def _record_tx_installed_state(
@@ -190,7 +193,23 @@ def _record_tx_installed_state(
     inventory: ReleaseInventory,
     tx: dict[str, Any],
 ) -> None:
+    baseline_run_id, baseline_manifest_sha, baseline_manifest = _read_baseline_metadata(session)
+    reset = bool(tx.get("baseline_created"))
     updates: dict[str, str | None] = {}
+    if (reset or not session.exists(INSTALLED_STATE_PATH)) and baseline_manifest is not None:
+        legacy_paths = set(inventory.legacy_files.values())
+        files = baseline_manifest.get("files")
+        if isinstance(files, list):
+            for entry in files:
+                if not isinstance(entry, dict):
+                    continue
+                rpath = entry.get("remote_path")
+                if not isinstance(rpath, str):
+                    continue
+                if rpath == REMOTE_BETTERTOC:
+                    updates[rpath] = inventory.pinned_bettertoc["sha256"]
+                elif rpath in legacy_paths:
+                    updates[rpath] = None
     for item in tx["writes"]:
         updates[str(item["remote_path"])] = str(item["expected_sha256"])
     for item in tx["removals"]:
@@ -200,8 +219,10 @@ def _record_tx_installed_state(
         package=inventory.package,
         version=str(tx["package_version"]),
         run_id=str(tx["run_id"]),
-        baseline_run_id=_read_baseline_run_id(session),
+        baseline_run_id=baseline_run_id,
+        baseline_manifest_sha256=baseline_manifest_sha,
         updates=updates,
+        reset=reset,
     )
 
 
@@ -663,6 +684,11 @@ def _resume_transaction(
             return tx, None
 
         if stage == InstallStage.ACTIVATING:
+            if no_activate:
+                raise PreflightError(
+                    "Cannot use --no-activate on a transaction already in ACTIVATING; "
+                    "run --resume to verify or --resume --retry-activate to retry activation."
+                )
             health = inspect_tablet_health(session, inventory)
             pre_start_pid = tx.get("pre_start_pid")
             if (
@@ -753,6 +779,8 @@ def _resume_transaction(
             _verify_live_applied_state(session, tx)
 
         if no_activate:
+            release_writer_lock(session, writer_id)
+            lock_held = False
             return tx, None
 
         verified = _run_activate(
@@ -831,6 +859,8 @@ def _rollback_transaction(
     lock_held = True
     try:
         if not session.exists(TRANSACTION_PATH):
+            release_writer_lock(session, writer_id)
+            lock_held = False
             return {
                 "run_id": "orphaned-lock",
                 "backup_dir": "(none; lock cleared before transaction start)",
@@ -965,7 +995,10 @@ def _rollback_transaction(
                 except (TabletError, json.JSONDecodeError):
                     pass
         if baseline_created:
-            session.run_mutating(f"rm -rf {shlex.quote(baseline_dir)}")
+            session.run_mutating(
+                f"rm -rf {shlex.quote(baseline_dir)}\n"
+                f"rm -f {shlex.quote(INSTALLED_STATE_PATH)}"
+            )
 
         _release_lock_and_cleanup(session, tx, writer_id)
         lock_held = False
@@ -1202,6 +1235,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         raise PreflightError("--break-stale-lock is only valid with --resume or --rollback")
     if args.no_activate and args.rollback:
         raise PreflightError("--no-activate and --rollback cannot be combined")
+    if args.no_activate and args.retry_activate:
+        raise PreflightError("--no-activate and --retry-activate cannot be combined")
 
     inventory = ReleaseInventory.load(script_dir())
     doctor_cmd = resolve_doctor_cmd(script_dir(), args.doctor_cmd)
@@ -1279,12 +1314,25 @@ def main(argv: Iterable[str] | None = None) -> int:
     )
     lock_held = True
     try:
+        if session.exists(TRANSACTION_PATH):
+            active_op = peek_active_operation(session)
+            if active_op == "uninstall":
+                raise LockError(
+                    f"An unfinished uninstall transaction appeared before start ({TRANSACTION_PATH}). "
+                    "Run uninstall.py --resume to finish recovery."
+                )
+            raise LockError(
+                f"An unfinished install transaction appeared before start ({TRANSACTION_PATH}). "
+                "Run --resume to continue or --rollback to revert."
+            )
         save_transaction(session, tx)
         _run_staging(session, tx, plan_bytes)
         _run_backup(session, inventory, tx)
         _run_apply(session, inventory, tx)
 
         if args.no_activate:
+            release_writer_lock(session, writer_id)
+            lock_held = False
             print(
                 f"Applied remarkable-doc-links {tx['package_version']} to {session.target} "
                 f"via {session.transport} without activating (transaction {tx['run_id']})"
