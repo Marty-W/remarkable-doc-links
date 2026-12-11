@@ -31,8 +31,10 @@ The installer downloads `xovi-message-broker.so` from the rm-xovi-extensions rel
 
 That broker binary is not stored in this source tree; it is fetched during install.
 
-## Native helper naming and legacy signal names
+## Linked-note creation dependency
 
-This repo ships the tablet-side native plugin as `remarkable-xovi-native.so`.
+**Create linked note** talks to `rm-librarian` over `xovi-message-broker`.
 
-For compatibility with earlier development tooling, the exported broker signal names currently still use the older `desktopClipboard...` naming internally.
+- Upstream project: <https://github.com/rmitchellscott/rm-librarian>
+
+`rm-librarian` is not bundled in this repository and is installed separately on the tablet.

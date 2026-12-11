@@ -10,7 +10,6 @@ from typing import Iterable
 ROOT = Path(__file__).resolve().parent
 FILES_DIR = ROOT / "files"
 DIST_DIR = ROOT / "dist"
-NATIVE_HELPER = ROOT / "remarkable-xovi-native" / "dist" / "remarkable-xovi-native-aarch64.so"
 DOCS_TO_COPY = ["README.md", "THIRD_PARTY.md", "install.py", "uninstall.py", "VERSION", "LICENSE"]
 
 
@@ -21,6 +20,7 @@ def version() -> str:
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Build a remarkable-doc-links release bundle")
     parser.add_argument("--version", help="override version string")
+    parser.add_argument("--dist-dir", type=Path, default=DIST_DIR, help="output directory (default: dist/)")
     parser.add_argument("--no-archives", action="store_true", help="only build the directory tree")
     return parser.parse_args(list(argv) if argv is not None else None)
 
@@ -39,17 +39,11 @@ def ensure_inputs() -> None:
     missing = [str(path) for path in required_files if not path.exists()]
     if missing:
         raise SystemExit("Missing required inputs:\n- " + "\n- ".join(missing))
-    if not NATIVE_HELPER.exists():
-        raise SystemExit(
-            "Missing native helper build artifact:\n"
-            f"- {NATIVE_HELPER}\n\n"
-            "Build it first from ./remarkable-xovi-native/."
-        )
 
 
-def build_release(version_string: str) -> Path:
+def build_release(version_string: str, dist_dir: Path = DIST_DIR) -> Path:
     release_name = f"remarkable-doc-links-{version_string}"
-    release_root = DIST_DIR / release_name
+    release_root = dist_dir / release_name
     if release_root.exists():
         shutil.rmtree(release_root)
 
@@ -66,7 +60,6 @@ def build_release(version_string: str) -> Path:
     for name in ("betterToc.qmd", "linkToDocumentFromSelection.qmd", "linkBackGesture.qmd"):
         shutil.copy2(FILES_DIR / name, release_root / "files" / name)
 
-    shutil.copy2(NATIVE_HELPER, release_root / "files" / "remarkable-xovi-native.so")
     return release_root
 
 
@@ -82,7 +75,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     ensure_inputs()
     version_string = args.version or version()
-    release_root = build_release(version_string)
+    release_root = build_release(version_string, dist_dir=args.dist_dir)
     print(f"Built release tree: {release_root}")
 
     if not args.no_archives:

@@ -32,12 +32,12 @@ FILES = {
     "betterToc.qmd": f"{REMOTE_QMD_DIR}/betterToc.qmd",
     "linkToDocumentFromSelection.qmd": f"{REMOTE_QMD_DIR}/linkToDocumentFromSelection.qmd",
     "linkBackGesture.qmd": f"{REMOTE_QMD_DIR}/linkBackGesture.qmd",
-    "remarkable-xovi-native.so": f"{REMOTE_EXT_DIR}/remarkable-xovi-native.so",
     "xovi-message-broker.so": f"{REMOTE_EXT_DIR}/xovi-message-broker.so",
 }
 
 LEGACY_FILES = {
     "desktop-clipboard-native.so": f"{REMOTE_EXT_DIR}/desktop-clipboard-native.so",
+    "remarkable-xovi-native.so": f"{REMOTE_EXT_DIR}/remarkable-xovi-native.so",
 }
 
 
@@ -58,8 +58,6 @@ def source_payload_path(name: str) -> Path:
     root = script_dir()
     if name in {"betterToc.qmd", "linkToDocumentFromSelection.qmd", "linkBackGesture.qmd"}:
         return root / "files" / name
-    if name == "remarkable-xovi-native.so":
-        return root / "remarkable-xovi-native" / "dist" / "remarkable-xovi-native-aarch64.so"
     raise InstallError(f"Unknown payload: {name}")
 
 

@@ -49,7 +49,7 @@ What is still limited:
 - back stack is session state, not persisted across xochitl restarts
 - older links created before the page-space marker fix may render slightly off
 - marker repositioning is bounds-based; if multiple links have overlapping/near-identical anchors, the update is skipped rather than guessed
-- the create-linked-note path may briefly flash a modal on some setups, but should dismiss immediately
+- **Create linked note** requires `xovi-message-broker` and a compatible [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) extension; without them, opening documents and following existing links continue to work while creating linked notes reports the missing requirement
 - a separate links-browsing surface is intentionally deferred for this release until the UX is clearer
 
 ## Compatibility
@@ -60,11 +60,9 @@ Tested primarily on:
 - **reMarkable OS `3.26.0.68`**
 - **XOVI** with `qt-resource-rebuilder`
 
-This repo includes a **tablet-side native plugin**. The bundled prebuilt binary is currently for **Paper Pro / aarch64**.
+This package ships QMD patches only (no native helper plugin). **Create linked note** uses [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) over `xovi-message-broker` and fails closed with an on-screen error if either extension is absent or incompatible with the tablet firmware.
 
-For **Create linked note**, the QMD flow now prefers [`rm-librarian`](https://github.com/rmitchellscott/rm-librarian) when that XOVI extension is present, and falls back to the bundled native plugin otherwise. That opens the door to broader device coverage where `rm-librarian` already has builds.
-
-This repo's installer does **not** currently install `rm-librarian` for you; it remains an optional companion extension.
+This repo's installer does **not** install `rm-librarian` for you; install a firmware-compatible `rm-librarian` release separately if you use **Create linked note**.
 
 ## Important dependency / conflict note
 
@@ -86,25 +84,24 @@ The installer writes these files:
 - `/home/root/xovi/exthome/qt-resource-rebuilder/betterToc.qmd`
 - `/home/root/xovi/exthome/qt-resource-rebuilder/linkToDocumentFromSelection.qmd`
 - `/home/root/xovi/exthome/qt-resource-rebuilder/linkBackGesture.qmd`
-- `/home/root/xovi/extensions.d/remarkable-xovi-native.so`
 - `/home/root/xovi/extensions.d/xovi-message-broker.so`
 
 Backups are stored on the tablet under:
 
 - `/home/root/.local/share/remarkable-doc-links/backups/<timestamp>/`
 
-If a tablet already has the older legacy plugin name `desktop-clipboard-native.so`, the installer backs it up and removes that duplicate copy during install.
+If a tablet already has retired native helpers (`desktop-clipboard-native.so` or `remarkable-xovi-native.so`), the installer backs them up and removes those legacy copies during install.
 
-## Optional: install rm-librarian
+## Required for Create linked note: rm-librarian
 
-If you want the **preferred** linked-note backend instead of only the bundled native fallback:
+To use **Create linked note**:
 
-1. Download `librarian-aarch64.so` from the latest [`rm-librarian` release](https://github.com/rmitchellscott/rm-librarian/releases/latest)
+1. Download a firmware-compatible `librarian-aarch64.so` from [`rm-librarian` releases](https://github.com/rmitchellscott/rm-librarian/releases)
 2. Copy it to:
    - `/home/root/xovi/extensions.d/librarian-aarch64.so`
 3. Restart XOVI / xochitl
 
-Once installed, **Create linked note** in this package will prefer `rm-librarian` automatically.
+Without `xovi-message-broker` or a compatible `rm-librarian`, DocumentView still loads and existing links still work, while **Create linked note** stops and explains what is missing.
 
 ## Install
 
@@ -134,10 +131,9 @@ The installer will:
 1. verify that XOVI exists on the tablet
 2. back up any existing conflicting files
 3. install the bundled QMD patches
-4. install the tablet-side native plugin (still used as fallback / for native debug helpers)
-5. download/install `xovi-message-broker.so` unless `--skip-broker` is used
-6. remove any legacy `desktop-clipboard-native.so` copy to avoid duplicate loading
-7. restart XOVI via `/home/root/xovi/start`
+4. download/install `xovi-message-broker.so` unless `--skip-broker` is used
+5. remove any retired legacy plugin copies (`desktop-clipboard-native.so`, `remarkable-xovi-native.so`)
+6. restart XOVI via `/home/root/xovi/start`
 
 ## Uninstall / restore
 
@@ -166,14 +162,10 @@ That script copies:
 - release docs
 - installer / uninstaller
 - bundled QMD files
-- the current prebuilt native plugin from `./remarkable-xovi-native/dist/remarkable-xovi-native-aarch64.so`
-
-If the native plugin is missing, rebuild it first from `./remarkable-xovi-native/`.
 
 ## Repo layout
 
-- [`files/`](./files/) — bundled QMD patches
-- [`remarkable-xovi-native/`](./remarkable-xovi-native/) — tablet-side native plugin source
+- [`files/`](./files/) - bundled QMD patches
 
 ## Licensing
 
