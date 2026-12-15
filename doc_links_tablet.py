@@ -939,7 +939,7 @@ def verify_backup_dir(
 def resolve_doctor_cmd(script_root: Path, explicit: Path | None) -> Path | None:
     if explicit is not None:
         return explicit.resolve()
-    candidate = script_root.parent.parent / "bin" / "doctor"
+    candidate = script_root / "bin" / "doctor"
     return candidate if candidate.is_file() else None
 
 
