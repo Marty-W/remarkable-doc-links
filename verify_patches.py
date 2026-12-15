@@ -1632,8 +1632,7 @@ def verify_patches(
 
 
 def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
-    plugin_root = Path(__file__).resolve().parent
-    repo_root = plugin_root.parent.parent
+    repo_root = Path(__file__).resolve().parent
     fixtures = repo_root / "tests" / "fixtures" / "doc-links"
 
     parser = argparse.ArgumentParser(description="Apply and strictly verify doc-links QMD patches offline")
@@ -1642,7 +1641,7 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--allow-unpinned-stock", action="store_true", help="Skip stock QML checksum verification")
     parser.add_argument("--hashtab", type=Path, default=fixtures / "hashtab.json")
     parser.add_argument("--upstream-bettertoc", type=Path, default=None)
-    parser.add_argument("--inputs", type=Path, default=plugin_root / "inputs.json")
+    parser.add_argument("--inputs", type=Path, default=repo_root / "inputs.json")
     parser.add_argument("--expected-upstream-sha256", default=None)
     parser.add_argument("--qmd", type=Path, action="append", default=None, help="QMD file to apply (repeatable)")
     parser.add_argument("--emit-dir", type=Path, default=None, help="Write patched QML tree to this directory")
@@ -1652,8 +1651,8 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
-    plugin_root = Path(__file__).resolve().parent
-    default_upstream = plugin_root.parent.parent / "tests" / "fixtures" / "doc-links" / "upstream" / "betterToc.qmd"
+    repo_root = Path(__file__).resolve().parent
+    manifest: dict[str, object] | None = None
 
     expected_sha = args.expected_upstream_sha256
     if expected_sha is None:
@@ -1666,6 +1665,16 @@ def main(argv: Iterable[str] | None = None) -> int:
         expected_sha = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("sha256")
         if not expected_sha:
             raise PatchError(f"Declared inputs manifest missing pinned upstream betterToc.qmd sha256: {args.inputs}")
+
+    fixture_path = (
+        manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("fixture_path")
+        if isinstance(manifest, dict)
+        else None
+    )
+    if fixture_path:
+        default_upstream = (args.inputs.resolve().parent / str(fixture_path)).resolve()
+    else:
+        default_upstream = repo_root / "tests" / "fixtures" / "doc-links" / "upstream" / "betterToc.qmd"
 
     if args.qmd is not None:
         qmd_paths = list(args.qmd)
@@ -1680,8 +1689,8 @@ def main(argv: Iterable[str] | None = None) -> int:
         upstream_path = args.upstream_bettertoc if args.upstream_bettertoc is not None else default_upstream
         qmd_paths = [
             upstream_path,
-            plugin_root / "files" / "docLinks.qmd",
-            plugin_root / "files" / "linkToDocumentFromSelection.qmd",
+            repo_root / "files" / "docLinks.qmd",
+            repo_root / "files" / "linkToDocumentFromSelection.qmd",
         ]
 
     emitted = verify_patches(

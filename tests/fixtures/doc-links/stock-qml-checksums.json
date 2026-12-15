@@ -1,0 +1,16 @@
+{
+  "/qml/common/Values.qml": "c0a931684f189c4d415cced2a0227c61ed099d54df9bc58d08695b436c37303a",
+  "/qml/device/view/Navigator.qml": "7e65f7662aec13dcae2ee533197a17c204eeb9a4dce8b8881a91a0a7f320d4dc",
+  "/qml/device/view/NotificationBanner.qml": "2a575ed0b73e0e0e2012c4a103b153698237065ef1be6b97d29e5f9261c2ce9c",
+  "/qml/device/view/documentview/DeviceSceneView.qml": "23c1008cfc44db8a1a0acfd7161913faa629b518f4493cba2968bc219cdd79f8",
+  "/qml/device/view/documentview/DocumentView.qml": "f195fed66bc19303ca0cb3a5d175092cf50ec04a4a418b57fe8236083dcd25b9",
+  "/qml/device/view/documentview/DocumentViewPages.qml": "1491bfa8ae056a1fa75bb07a92b7a3b60810b01a665e90b37f9d27d4105bd077",
+  "/qml/device/view/documentview/GlyphSelectionPopout.qml": "a837c70cbad6534e3f0e8d20ab4b82fbabeabc16597c477eace9dad7e3e34af4",
+  "/qml/device/view/documentview/MoreToolsMenu.qml": "16e0011c82896e0e49fc2a1941bb126b47dd4e489f4d1a752b336ea9d3424f48",
+  "/qml/device/view/documentview/PagesItem.qml": "5340e096cdef992b2310cd4f709b52585eb0ccc2298053025ba444ec33c3e4e8",
+  "/qml/device/view/documentview/SelectionPopout.qml": "ffde86b880a23694358d68f00744efa5048c8bed2c270cfa6702c41c32c02c02",
+  "/qml/device/view/documentview/SettingsMenu.qml": "10b0d97eba443a2e9048ab036ff2fe9c1295cbf8fbc2be7a164cdb26c2db957b",
+  "/qml/device/view/documentview/TextSelectionPopout.qml": "da77be51badbb91aff8df8ef8d753e19857b905aa7927d2bdca5f1d348031478",
+  "/qml/device/view/documentview/TocSidebar.qml": "afbf44e81222354644b30b17e6b7cd108ac870dd0d07cec0177b617b8053387a",
+  "/qml/device/view/documentview/Toolbar.qml": "93f626e8b9a454d63f141cb2b6ccb5f0912484404d63cdd7be471e6bd3ab3506"
+}
