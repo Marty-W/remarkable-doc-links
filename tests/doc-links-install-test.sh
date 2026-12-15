@@ -6,6 +6,7 @@ exec python3 - "$repo" <<'PY'
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -320,15 +321,15 @@ if matched_fault and matched_fault["action"] == "sleep_before":
     time.sleep(float(matched_fault.get("seconds", 1.0)))
 
 rewritten = (
-    cmd.replace("/home/root", f"{{tablet}}/home/root")
-    .replace("/etc/os-release", f"{{tablet}}/etc/os-release")
-    .replace("/proc/", f"{{tablet}}/proc/")
-    .replace("/run/xovi-mb", f"{{tablet}}/run/xovi-mb")
+    cmd.replace("/home/root", "./home/root")
+    .replace("/etc/os-release", "./etc/os-release")
+    .replace("/proc/", "./proc/")
+    .replace("/run/xovi-mb", "./run/xovi-mb")
 )
 
 env = dict(os.environ)
 env["PATH"] = f"{{tablet_bin}}:{{env['PATH']}}"
-proc = subprocess.run(["/bin/sh", "-c", rewritten], input=stdin_data, capture_output=True, env=env)
+proc = subprocess.run(["/bin/sh", "-c", rewritten], input=stdin_data, capture_output=True, env=env, cwd=str(tablet))
 stdout = proc.stdout
 stderr = proc.stderr
 rc = proc.returncode
@@ -373,7 +374,7 @@ while [[ $# -gt 0 ]]; do
     *) target=$1; shift; break ;;
   esac
 done
-exec {sys.executable} {dispatcher} ssh "$target" "$*"
+exec {shlex.quote(sys.executable)} {shlex.quote(str(dispatcher))} ssh "$target" "$*"
 """,
             encoding="utf-8",
         )
@@ -389,7 +390,7 @@ fi
 shift
 target=$1
 shift
-exec {sys.executable} {dispatcher} tailscale-ssh "$target" "$*"
+exec {shlex.quote(sys.executable)} {shlex.quote(str(dispatcher))} tailscale-ssh "$target" "$*"
 """,
             encoding="utf-8",
         )
@@ -883,10 +884,13 @@ def test_activation_and_doctor(base: Path) -> None:
     fake_parent_doc = base / "parent-probe" / "bin" / "doctor"
     fake_parent_doc.parent.mkdir(parents=True)
     fake_parent_doc.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    fake_local_doc = fake_parent_root / "bin" / "doctor"
+    fake_local_doc.parent.mkdir(parents=True)
+    fake_local_doc.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
     assert tablet_mod.resolve_doctor_cmd(REPO, None) is None
     assert tablet_mod.resolve_doctor_cmd(fake_parent_root, None) is None
     assert tablet_mod.resolve_doctor_cmd(REPO, fake_parent_doc) == fake_parent_doc.resolve()
-    print("ok    AC4: resolve_doctor_cmd stays in-repo and honors explicit --doctor-cmd")
+    print("ok    AC4: resolve_doctor_cmd defaults to built-in and honors explicit --doctor-cmd")
 
     dist_out = base / "dist-tamper"
     subprocess.run(

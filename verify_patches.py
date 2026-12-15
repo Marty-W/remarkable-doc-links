@@ -1666,11 +1666,16 @@ def main(argv: Iterable[str] | None = None) -> int:
         if not isinstance(manifest, dict):
             raise PatchError(f"Declared inputs manifest must be an object: {args.inputs}")
 
+    bt_entry: dict[str, object] = {}
+    if manifest is not None:
+        pinned_upstream = manifest.get("pinned_upstream")
+        if isinstance(pinned_upstream, dict) and isinstance(pinned_upstream.get("betterToc.qmd"), dict):
+            bt_entry = pinned_upstream["betterToc.qmd"]
+
     expected_sha = args.expected_upstream_sha256
     if need_sha:
-        assert manifest is not None
-        expected_sha = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("sha256")
-        if not expected_sha:
+        expected_sha = bt_entry.get("sha256")
+        if not isinstance(expected_sha, str) or not expected_sha:
             raise PatchError(f"Declared inputs manifest missing pinned upstream betterToc.qmd sha256: {args.inputs}")
 
     if args.qmd is not None:
@@ -1686,8 +1691,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         if args.upstream_bettertoc is not None:
             upstream_path = args.upstream_bettertoc
         else:
-            assert manifest is not None
-            fixture_path = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("fixture_path")
+            fixture_path = bt_entry.get("fixture_path")
             if not isinstance(fixture_path, str) or not fixture_path:
                 raise PatchError(
                     f"Declared inputs manifest missing pinned upstream betterToc.qmd fixture_path: {args.inputs}"

@@ -6,6 +6,7 @@ exec python3 - "$repo" <<'PY'
 import hashlib
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -262,7 +263,7 @@ if state.get("start_in_flight"):
         dispatcher = self.host_bin / "dispatch.py"
         dispatcher.write_text(
             f"""#!{sys.executable}
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 from pathlib import Path
 
 transport = sys.argv[1]
@@ -316,15 +317,15 @@ if matched_fault and matched_fault["action"] == "exit_before":
     raise SystemExit(rc)
 
 rewritten = (
-    cmd.replace("/home/root", f"{{tablet}}/home/root")
-    .replace("/etc/os-release", f"{{tablet}}/etc/os-release")
-    .replace("/proc/", f"{{tablet}}/proc/")
-    .replace("/run/xovi-mb", f"{{tablet}}/run/xovi-mb")
+    cmd.replace("/home/root", "./home/root")
+    .replace("/etc/os-release", "./etc/os-release")
+    .replace("/proc/", "./proc/")
+    .replace("/run/xovi-mb", "./run/xovi-mb")
 )
 
 env = dict(os.environ)
 env["PATH"] = f"{{tablet_bin}}:{{env['PATH']}}"
-proc = subprocess.run(["/bin/sh", "-c", rewritten], input=stdin_data, capture_output=True, env=env)
+proc = subprocess.run(["/bin/sh", "-c", rewritten], input=stdin_data, capture_output=True, env=env, cwd=str(tablet))
 stdout = proc.stdout
 stderr = proc.stderr
 rc = proc.returncode
@@ -364,7 +365,7 @@ while [[ $# -gt 0 ]]; do
     *) target=$1; shift; break ;;
   esac
 done
-exec {sys.executable} {dispatcher} ssh "$target" "$*"
+exec {shlex.quote(sys.executable)} {shlex.quote(str(dispatcher))} ssh "$target" "$*"
 """,
             encoding="utf-8",
         )
@@ -380,7 +381,7 @@ fi
 shift
 target=$1
 shift
-exec {sys.executable} {dispatcher} tailscale-ssh "$target" "$*"
+exec {shlex.quote(sys.executable)} {shlex.quote(str(dispatcher))} tailscale-ssh "$target" "$*"
 """,
             encoding="utf-8",
         )
@@ -990,6 +991,20 @@ def test_ac3_interrupt_recovery_and_guards(base: Path) -> None:
     assert env_sb_bad.tablet_path("home/root/.local/share/remarkable-doc-links/state/baseline").is_dir()
     print("ok    AC3: standalone release bundle runs install twice -> uninstall with built-in pre/post doctor")
 
+    env_unreadable = FakeTabletEnv(base, "ac3-builtin-doctor-unreadable-xovi")
+    assert env_unreadable.run_install("--transport", "ssh").returncode == 0
+    env_unreadable.reload_state()
+    env_unreadable.state["xovi_state"] = "unreadable"
+    env_unreadable._sync_proc_maps(env_unreadable.state["xochitl_pid"], "unreadable")
+    env_unreadable.save_state()
+    r_unreadable = env_unreadable.run_uninstall("--transport", "ssh")
+    assert r_unreadable.returncode != 0, "unreadable XOVI state must fail pre-uninstall built-in doctor"
+    assert "built-in doctor check failed" in r_unreadable.stderr and "XOVI state unreadable" in r_unreadable.stderr, (
+        r_unreadable.stderr
+    )
+    assert env_unreadable.tablet_path("home/root/xovi/exthome/qt-resource-rebuilder/docLinks.qmd").is_file()
+    print("ok    AC3: pre-uninstall built-in doctor blocks unreadable XOVI state before live changes")
+
     doctor_count = base / "uninstall-doctor-count"
     failing_doctor = base / "uninstall-failing-doctor.sh"
     failing_doctor.write_text(
@@ -1082,7 +1097,11 @@ def test_interrogate_regressions(base: Path) -> None:
         assert r_inst_na.returncode == 0, r_inst_na.stderr
         release_lr.touch()
         r_uninst_lr = fut.result()
-    assert r_uninst_lr.returncode != 0, f"racing uninstall should refuse:\n{r_uninst_lr.stdout}\n{r_uninst_lr.stderr}"
+    assert (
+        r_uninst_lr.returncode != 0
+        and "Traceback" not in r_uninst_lr.stderr
+        and "unfinished install transaction" in r_uninst_lr.stderr.lower()
+    ), f"racing uninstall should refuse cleanly:\n{r_uninst_lr.stdout}\n{r_uninst_lr.stderr}"
     tx_after = json.loads(env_lr.tablet_path("home/root/.local/share/remarkable-doc-links/state/transaction.json").read_text(encoding="utf-8"))
     assert tx_after["operation"] == "install" and tx_after["stage"] == "APPLIED"
     assert env_lr.tablet_path("home/root/xovi/exthome/qt-resource-rebuilder/linkToDocumentFromSelection.qmd").is_file()
@@ -1110,7 +1129,11 @@ def test_interrogate_regressions(base: Path) -> None:
         assert env_lu.run_uninstall("--transport", "ssh").returncode == 0
         release_lu.touch()
         r_loser = fut2.result()
-    assert r_loser.returncode != 0
+    assert (
+        r_loser.returncode != 0
+        and "Traceback" not in r_loser.stderr
+        and "backup directory missing" in r_loser.stderr.lower()
+    ), f"losing racing uninstall should refuse cleanly:\n{r_loser.stdout}\n{r_loser.stderr}"
     assert not env_lu.tablet_path("home/root/.local/share/remarkable-doc-links/state/transaction.json").exists()
     assert not env_lu.tablet_path("home/root/.local/share/remarkable-doc-links/state/writer.lock").exists()
     assert env_lu.run_install("--transport", "ssh").returncode == 0
