@@ -145,10 +145,16 @@ def verify_inputs(
     if not lib_ver or lib_ver not in third_party_text:
         raise ReleaseError(f"THIRD_PARTY.md must cite pinned rm-librarian version {lib_ver}")
 
+    manifest_root = inputs_path.resolve().parent
     if upstream_bettertoc is not None:
         fixture_candidate = upstream_bettertoc.resolve()
     elif bt_info.get("fixture_path"):
-        fixture_candidate = (inputs_path.parent / str(bt_info["fixture_path"])).resolve()
+        fixture_rel = str(bt_info["fixture_path"])
+        if Path(fixture_rel).is_absolute():
+            raise ReleaseError(f"Declared inputs manifest fixture_path must be relative: {fixture_rel}")
+        fixture_candidate = (manifest_root / fixture_rel).resolve()
+        if not fixture_candidate.is_relative_to(manifest_root):
+            raise ReleaseError(f"Declared inputs manifest fixture_path escapes manifest root: {fixture_rel}")
     else:
         raise ReleaseError("Declared inputs manifest missing pinned upstream betterToc.qmd fixture_path")
 
@@ -161,9 +167,16 @@ def verify_inputs(
         )
 
     fixtures_root = fixture_candidate.parent.parent
+    if upstream_bettertoc is None and (stock_qml_dir is None or hashtab_path is None):
+        if not fixtures_root.is_relative_to(manifest_root):
+            raise ReleaseError(
+                f"Declared inputs manifest fixture_path escapes manifest root when resolving fixtures: {bt_info.get('fixture_path')}"
+            )
     stock_dir = stock_qml_dir.resolve() if stock_qml_dir is not None else fixtures_root / "stock-qml"
     hashtab_file = hashtab_path.resolve() if hashtab_path is not None else fixtures_root / "hashtab.json"
-    stock_sums = fixtures_root / "stock-qml-checksums.json"
+    stock_sums = stock_dir.parent / "stock-qml-checksums.json"
+    if not stock_sums.is_file():
+        raise ReleaseError(f"Stock QML checksums manifest missing: {stock_sums}")
     verify_script = ROOT / "verify_patches.py"
     if not verify_script.is_file():
         raise ReleaseError(f"Patch verifier missing: {verify_script}")
@@ -183,7 +196,7 @@ def verify_inputs(
             expected_upstream_sha256=bt_sha,
             emit_dir=None,
             strict=True,
-            stock_checksums_path=stock_sums if stock_sums.is_file() else None,
+            stock_checksums_path=stock_sums,
         )
     except vp.PatchError as exc:
         raise ReleaseError(f"Patch verification failed: {exc}") from exc

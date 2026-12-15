@@ -1293,6 +1293,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         print(f"Resumed and verified remarkable-doc-links {tx['package_version']} on {session.target} via {session.transport}")
         print(f"Backup saved on tablet: {tx['backup_dir']}")
         if health_after is not None:
+            print(f"Doctor: {'bin/doctor' if doctor_cmd is not None else 'built-in'} passed")
             print(f"xochitl active (pid {health_after.xochitl_pid}), XOVI {health_after.xovi_state}")
         return 0
 

@@ -127,11 +127,11 @@ Installer expectations:
 
 The installer runs a staged, single-writer transaction:
 
-1. **Preflight** (read-only): selects one transport (`tailscale-ssh` or `ssh`) before any mutation, runs pre-install doctor checks (`bin/doctor --preflight` in the repo, or built-in doctor checks in a standalone release bundle), verifies firmware, architecture, free space, active `xochitl` PID, absence of unsafe QMDs (`openDocumentListener.qmd`, `floating.qmd`), `betterToc.qmd`, legacy file hashes, and existing `state/baseline` integrity
+1. **Preflight** (read-only): selects one transport (`tailscale-ssh` or `ssh`) before any mutation, runs pre-install doctor checks (built-in doctor checks by default, or an explicit `--doctor-cmd` script), verifies firmware, architecture, free space, active `xochitl` PID, absence of unsafe QMDs (`openDocumentListener.qmd`, `floating.qmd`), `betterToc.qmd`, legacy file hashes, and existing `state/baseline` integrity
 2. **Stage**: transfers payloads to `state/staging/<run_id>/` and verifies every `sha256sum`
 3. **Back up**: saves and verifies all touched targets into `backups/<timestamp>-<run_id>/`, creating immutable `state/baseline/` atomically on first install and preserving it across reinstalls
 4. **Apply**: copies verified staged files to temp paths in each target directory, atomically renames them into place, removes recognized legacy files, and verifies live hashes (stopping here with `--no-activate`)
-5. **Activate**: re-verifies preflight health, live applied files, `betterToc.qmd`, and unsafe QMDs right before `/home/root/xovi/start`, verifies a new active `xochitl` PID with XOVI injected and `/run/xovi-mb` when broker is installed, runs post-install doctor (`bin/doctor` or built-in), and releases the lock
+5. **Activate**: re-verifies preflight health, live applied files, `betterToc.qmd`, and unsafe QMDs right before `/home/root/xovi/start`, verifies a new active `xochitl` PID with XOVI injected and `/run/xovi-mb` when broker is installed, runs post-install doctor (built-in by default, or an explicit `--doctor-cmd` script), and releases the lock
 
 If an install is interrupted or a remote reply is ambiguous, the installer stops without replaying writes or restarts. Run `python3 install.py --resume` to inspect verified tablet state and finish without replaying completed steps, or `python3 install.py --rollback` to restore pre-run files from the verified backup. If activation stopped while `xochitl` stayed on its pre-start PID, `--resume` refuses a blind restart until you explicitly pass `--resume --retry-activate` (or `--rollback`).
 
@@ -155,7 +155,7 @@ python3 uninstall.py --resume --break-stale-lock
 python3 uninstall.py --backup-dir /home/root/.local/share/remarkable-doc-links/backups/<timestamp>-<run_id>
 ```
 
-The uninstaller reuses the installer's single-transport selection, writer lock, and health checks (`bin/doctor --preflight` in the repo, or built-in doctor checks in a standalone release bundle):
+The uninstaller reuses the installer's single-transport selection, writer lock, and health checks (built-in doctor checks by default, or an explicit `--doctor-cmd` script):
 
 - Always restores from `state/baseline/manifest.json` by default and never scans `backups/` for the newest folder (unrelated manual backup folders are ignored and preserved)
 - Verifies the complete manifest, every backup file checksum, and every live target against the expected installed state before changing any live file; missing/corrupt backups or later live edits abort with zero live changes

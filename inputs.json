@@ -67,7 +67,7 @@
       ],
       "license": "GPL-3.0-only",
       "bundled": false,
-      "fixture_path": "../../tests/fixtures/doc-links/upstream/betterToc.qmd"
+      "fixture_path": "tests/fixtures/doc-links/upstream/betterToc.qmd"
     },
     "rm-librarian": {
       "repo": "https://github.com/rmitchellscott/rm-librarian",
