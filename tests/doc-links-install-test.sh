@@ -23,7 +23,8 @@ SELECTION_QMD = PLUGIN_DIR / "files/linkToDocumentFromSelection.qmd"
 sys.path.insert(0, str(PLUGIN_DIR))
 import doc_links_tablet as tablet_mod  # noqa: E402
 
-LEGACY_COMMIT = "23e41858818ae2c1f836043852118a323cb1e77d"
+LEGACY_BT_PATH = REPO / "tests/fixtures/doc-links/legacy/betterToc.qmd"
+LEGACY_LBG_PATH = REPO / "tests/fixtures/doc-links/legacy/linkBackGesture.qmd"
 LEGACY_BT_SHA = "daad8a9008fa8c83232954ea026d8d4109f9dcd5560ed74359e8204839f6d0a6"
 LEGACY_LBG_SHA = "f7d2ec8f9afacff6c6ebbceaa247dfb4735df064bcafb219337cd6300cf0a646"
 
@@ -36,15 +37,10 @@ def sha256_file(path: Path) -> str:
     return sha256_bytes(path.read_bytes())
 
 
-def git_blob_or_none(rev_path: str) -> bytes | None:
-    res = subprocess.run(["git", "-C", str(REPO), "show", rev_path], capture_output=True)
-    return res.stdout if res.returncode == 0 else None
-
-
-LEGACY_BT_BYTES = git_blob_or_none(f"{LEGACY_COMMIT}:files/betterToc.qmd")
-LEGACY_LBG_BYTES = git_blob_or_none(f"{LEGACY_COMMIT}:files/linkBackGesture.qmd")
-assert LEGACY_BT_BYTES is not None and sha256_bytes(LEGACY_BT_BYTES) == LEGACY_BT_SHA
-assert LEGACY_LBG_BYTES is not None and sha256_bytes(LEGACY_LBG_BYTES) == LEGACY_LBG_SHA
+LEGACY_BT_BYTES = LEGACY_BT_PATH.read_bytes()
+LEGACY_LBG_BYTES = LEGACY_LBG_PATH.read_bytes()
+assert sha256_bytes(LEGACY_BT_BYTES) == LEGACY_BT_SHA
+assert sha256_bytes(LEGACY_LBG_BYTES) == LEGACY_LBG_SHA
 
 UPSTREAM_BT_BYTES = UPSTREAM_BT.read_bytes()
 UPSTREAM_BT_SHA = sha256_bytes(UPSTREAM_BT_BYTES)
@@ -914,15 +910,27 @@ def test_activation_and_doctor(base: Path) -> None:
     assert env_tamper.commands() == [], "tampered local bundle must fail before touching tablet!"
     print("ok    AC1: tampered local release bundle rejected before any SSH command")
 
+    env_unreadable = FakeTabletEnv(base, "ac4-builtin-doctor-unreadable-xovi")
+    env_unreadable.state["xovi_state"] = "unreadable"
+    env_unreadable._sync_proc_maps(1000, "unreadable")
+    env_unreadable.save_state()
+    res_unreadable = env_unreadable.run_install("--transport", "ssh")
+    assert res_unreadable.returncode != 0, "unreadable XOVI state must fail pre-install built-in doctor"
+    assert "built-in doctor check failed" in res_unreadable.stderr and "XOVI state unreadable" in res_unreadable.stderr, (
+        res_unreadable.stderr
+    )
+    assert not env_unreadable.tablet_path("home/root/.local/share/remarkable-doc-links/state/writer.lock").exists()
+    assert not env_unreadable.tablet_path("home/root/xovi/exthome/qt-resource-rebuilder/docLinks.qmd").exists()
+    print("ok    AC4: pre-install built-in doctor blocks unreadable XOVI state before lock or writes")
+
     env_full = FakeTabletEnv(base, "ac4-healthy-separated")
     res_stage = env_full.run_install("--transport", "ssh", "--no-activate")
     assert res_stage.returncode == 0, res_stage.stderr
     assert env_full.start_count() == 0
     cmds_stage = [c["cmd"] for c in env_full.commands()]
     first_lock_idx = next(i for i, c in enumerate(cmds_stage) if "writer.lock" in c and "mkdir" in c)
-    assert any("df -Pk /" in c and "FIRMWARE=" in c for c in cmds_stage[:first_lock_idx]), (
-        "pre-install built-in doctor did not run before lock!"
-    )
+    pre_health_calls = sum(1 for c in cmds_stage[:first_lock_idx] if "df -Pk /" in c and "FIRMWARE=" in c)
+    assert pre_health_calls >= 2, f"expected pre-install built-in doctor + preflight health checks before lock, got {pre_health_calls}"
     env_full.clear_logs()
     res_fin = env_full.run_install("--transport", "ssh", "--resume")
     assert res_fin.returncode == 0, res_fin.stderr
@@ -932,9 +940,8 @@ def test_activation_and_doctor(base: Path) -> None:
     cmds_act = [c["cmd"] for c in env_full.commands()]
     start_idx = next(i for i, c in enumerate(cmds_act) if "/home/root/xovi/start" in c and "__DOCLINKS_OK__" in c)
     assert any("openDocumentListener.qmd" in c for c in cmds_act[:start_idx]), "landmine check did not run right before xovi/start!"
-    assert any("df -Pk /" in c and "FIRMWARE=" in c for c in cmds_act[start_idx + 1:]), (
-        "post-install built-in doctor did not run after xovi/start!"
-    )
+    post_health_calls = sum(1 for c in cmds_act[start_idx + 1:] if "df -Pk /" in c and "FIRMWARE=" in c)
+    assert post_health_calls >= 2, f"expected post-activation verification + post-install built-in doctor after xovi/start, got {post_health_calls}"
     print("ok    AC4: healthy --no-activate + --resume enforces pre-doctor, pre-start landmine, new PID, and post-doctor")
 
     env_ver = FakeTabletEnv(base, "ac2-verified-refuses-rollback")

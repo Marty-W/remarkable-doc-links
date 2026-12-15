@@ -1,6 +1,6 @@
 # remarkable-doc-links live QA
 
-`remarkable-doc-links` **0.1.0-alpha3** (upstream `23e4185`). Built-in doctor checks in `install.py` and `uninstall.py` (or an explicit `--doctor-cmd` script) cover step 1 for the owned QMD files. Martin tests on the Paper Pro; SSH only proves install and logs.
+`remarkable-doc-links` **0.1.0-alpha3** (firmware `3.26.0.68`, pinned upstream `betterToc.qmd` `2de6891b9456b6b673428adf677073096f341404`). Built-in doctor checks in `install.py` and `uninstall.py` (or an explicit `--doctor-cmd` script) cover step 1 for the owned QMD files. Martin tests on the Paper Pro; SSH only proves install and logs.
 
 ## Order
 

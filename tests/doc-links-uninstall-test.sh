@@ -20,7 +20,8 @@ UPSTREAM_BT = REPO / "tests/fixtures/doc-links/upstream/betterToc.qmd"
 DOC_LINKS_QMD = PLUGIN_DIR / "files/docLinks.qmd"
 SELECTION_QMD = PLUGIN_DIR / "files/linkToDocumentFromSelection.qmd"
 
-LEGACY_COMMIT = "23e41858818ae2c1f836043852118a323cb1e77d"
+LEGACY_BT_PATH = REPO / "tests/fixtures/doc-links/legacy/betterToc.qmd"
+LEGACY_LBG_PATH = REPO / "tests/fixtures/doc-links/legacy/linkBackGesture.qmd"
 LEGACY_BT_SHA = "daad8a9008fa8c83232954ea026d8d4109f9dcd5560ed74359e8204839f6d0a6"
 LEGACY_LBG_SHA = "f7d2ec8f9afacff6c6ebbceaa247dfb4735df064bcafb219337cd6300cf0a646"
 
@@ -29,15 +30,10 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def git_blob_or_none(rev_path: str) -> bytes | None:
-    res = subprocess.run(["git", "-C", str(REPO), "show", rev_path], capture_output=True)
-    return res.stdout if res.returncode == 0 else None
-
-
-LEGACY_BT_BYTES = git_blob_or_none(f"{LEGACY_COMMIT}:files/betterToc.qmd")
-LEGACY_LBG_BYTES = git_blob_or_none(f"{LEGACY_COMMIT}:files/linkBackGesture.qmd")
-assert LEGACY_BT_BYTES is not None and sha256_bytes(LEGACY_BT_BYTES) == LEGACY_BT_SHA
-assert LEGACY_LBG_BYTES is not None and sha256_bytes(LEGACY_LBG_BYTES) == LEGACY_LBG_SHA
+LEGACY_BT_BYTES = LEGACY_BT_PATH.read_bytes()
+LEGACY_LBG_BYTES = LEGACY_LBG_PATH.read_bytes()
+assert sha256_bytes(LEGACY_BT_BYTES) == LEGACY_BT_SHA
+assert sha256_bytes(LEGACY_LBG_BYTES) == LEGACY_LBG_SHA
 
 UPSTREAM_BT_BYTES = UPSTREAM_BT.read_bytes()
 UPSTREAM_BT_SHA = sha256_bytes(UPSTREAM_BT_BYTES)

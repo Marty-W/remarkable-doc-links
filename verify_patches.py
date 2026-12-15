@@ -1653,28 +1653,25 @@ def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     repo_root = Path(__file__).resolve().parent
     manifest: dict[str, object] | None = None
+    need_sha = args.expected_upstream_sha256 is None
+    need_fixture = args.qmd is None and args.upstream_bettertoc is None
 
-    expected_sha = args.expected_upstream_sha256
-    if expected_sha is None:
+    if need_sha or need_fixture:
         if not args.inputs or not args.inputs.is_file():
             raise PatchError(f"Declared inputs manifest not found: {args.inputs}")
         try:
             manifest = json.loads(args.inputs.read_text(encoding="utf-8"))
         except json.JSONDecodeError as exc:
             raise PatchError(f"Invalid JSON in {args.inputs}: {exc}") from exc
+        if not isinstance(manifest, dict):
+            raise PatchError(f"Declared inputs manifest must be an object: {args.inputs}")
+
+    expected_sha = args.expected_upstream_sha256
+    if need_sha:
+        assert manifest is not None
         expected_sha = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("sha256")
         if not expected_sha:
             raise PatchError(f"Declared inputs manifest missing pinned upstream betterToc.qmd sha256: {args.inputs}")
-
-    fixture_path = (
-        manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("fixture_path")
-        if isinstance(manifest, dict)
-        else None
-    )
-    if fixture_path:
-        default_upstream = (args.inputs.resolve().parent / str(fixture_path)).resolve()
-    else:
-        default_upstream = repo_root / "tests" / "fixtures" / "doc-links" / "upstream" / "betterToc.qmd"
 
     if args.qmd is not None:
         qmd_paths = list(args.qmd)
@@ -1686,7 +1683,22 @@ def main(argv: Iterable[str] | None = None) -> int:
         else:
             upstream_path = None
     else:
-        upstream_path = args.upstream_bettertoc if args.upstream_bettertoc is not None else default_upstream
+        if args.upstream_bettertoc is not None:
+            upstream_path = args.upstream_bettertoc
+        else:
+            assert manifest is not None
+            fixture_path = manifest.get("pinned_upstream", {}).get("betterToc.qmd", {}).get("fixture_path")
+            if not isinstance(fixture_path, str) or not fixture_path:
+                raise PatchError(
+                    f"Declared inputs manifest missing pinned upstream betterToc.qmd fixture_path: {args.inputs}"
+                )
+            if Path(fixture_path).is_absolute():
+                raise PatchError(f"Declared inputs manifest fixture_path must be relative: {fixture_path}")
+            manifest_root = args.inputs.resolve().parent
+            resolved_upstream = (manifest_root / fixture_path).resolve()
+            if not resolved_upstream.is_relative_to(manifest_root):
+                raise PatchError(f"Declared inputs manifest fixture_path escapes manifest root: {fixture_path}")
+            upstream_path = resolved_upstream
         qmd_paths = [
             upstream_path,
             repo_root / "files" / "docLinks.qmd",

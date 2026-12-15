@@ -79,6 +79,44 @@ expect_fail(
     "Declared inputs manifest not found",
 )
 
+base_inputs = json.loads((repo / "inputs.json").read_text(encoding="utf-8"))
+bt_sha_pinned = base_inputs["pinned_upstream"]["betterToc.qmd"]["sha256"]
+
+bad_fix_inputs = json.loads(json.dumps(base_inputs))
+bad_fix_inputs["pinned_upstream"]["betterToc.qmd"]["fixture_path"] = "does-not-exist/betterToc.qmd"
+bad_fix_path = tmp / "inputs-bad-fixture.json"
+bad_fix_path.write_text(json.dumps(bad_fix_inputs), encoding="utf-8")
+expect_fail(
+    "explicit --expected-upstream-sha256 still honors --inputs fixture_path",
+    ["--inputs", str(bad_fix_path), "--expected-upstream-sha256", bt_sha_pinned],
+    "not found",
+)
+
+nofix_inputs = json.loads(json.dumps(base_inputs))
+del nofix_inputs["pinned_upstream"]["betterToc.qmd"]["fixture_path"]
+nofix_path = tmp / "inputs-no-fixture.json"
+nofix_path.write_text(json.dumps(nofix_inputs), encoding="utf-8")
+expect_fail(
+    "missing fixture_path in --inputs fails closed",
+    ["--inputs", str(nofix_path)],
+    "fixture_path",
+)
+
+esc_outside = tmp / "esc-outside"
+esc_outside.mkdir()
+shutil.copy2(upstream_bt, esc_outside / "betterToc.qmd")
+esc_sub = tmp / "esc-sub"
+esc_sub.mkdir()
+esc_inputs = json.loads(json.dumps(base_inputs))
+esc_inputs["pinned_upstream"]["betterToc.qmd"]["fixture_path"] = "../esc-outside/betterToc.qmd"
+esc_path = esc_sub / "inputs.json"
+esc_path.write_text(json.dumps(esc_inputs), encoding="utf-8")
+expect_fail(
+    "escaping fixture_path in --inputs rejected",
+    ["--inputs", str(esc_path)],
+    "escapes manifest root",
+)
+
 broken_bt = tmp / "broken-betterToc.qmd"
 broken_bt.write_text(
     upstream_bt.read_text(encoding="utf-8").replace("function tocNavigateToCrossDoc(", "function tocRenamedUpstream("),
@@ -281,9 +319,22 @@ pkg_mod = importlib.util.module_from_spec(pkg_spec)
 pkg_spec.loader.exec_module(pkg_mod)
 
 
+tmp_resolved = tmp.resolve()
+tmp_ancestors = {tmp_resolved, *tmp_resolved.parents}
+
+
+def ignore_repo_junk(dirpath: str, names: list[str]) -> set[str]:
+    base_dir = Path(dirpath)
+    ignored = {n for n in names if n in {".git", "dist", "tests", "__pycache__", ".doc-links-tmp"}}
+    for n in names:
+        if n not in ignored and (base_dir / n).resolve() in tmp_ancestors:
+            ignored.add(n)
+    return ignored
+
+
 def make_copy(name: str) -> Path:
     dst = tmp / f"pkg-{name}"
-    shutil.copytree(plugin_root, dst, ignore=shutil.ignore_patterns(".git", "dist", "tests", "__pycache__"))
+    shutil.copytree(plugin_root, dst, ignore=ignore_repo_junk)
     return dst
 
 
@@ -319,6 +370,23 @@ for bad_name in ("betterToc.qmd", "linkBackGesture.qmd", "rogue.so"):
 
 c_missing_up = make_copy("missing-up")
 expect_pkg_fail("missing declared upstream betterToc.qmd fixture", c_missing_up, [], "Pinned upstream betterToc.qmd not found")
+
+c_esc_up = make_copy("escaping-up")
+esc_pkg_inputs = json.loads((c_esc_up / "inputs.json").read_text(encoding="utf-8"))
+esc_pkg_inputs["pinned_upstream"]["betterToc.qmd"]["fixture_path"] = "../outside/betterToc.qmd"
+(c_esc_up / "inputs.json").write_text(json.dumps(esc_pkg_inputs, indent=2) + "\n", encoding="utf-8")
+expect_pkg_fail("escaping fixture_path in inputs.json rejected", c_esc_up, [], "escapes manifest root")
+
+no_sums_fixtures = tmp / "fixtures-no-sums"
+shutil.copytree(fixtures_dir, no_sums_fixtures)
+(no_sums_fixtures / "stock-qml-checksums.json").unlink()
+c_no_sums = make_copy("missing-stock-sums")
+expect_pkg_fail(
+    "missing stock-qml-checksums.json rejected during packaging",
+    c_no_sums,
+    ["--upstream-bettertoc", str(no_sums_fixtures / "upstream/betterToc.qmd")],
+    "Stock QML checksums manifest missing",
+)
 
 bad_up = tmp / "tampered-up-bt.qmd"
 bad_up.write_text("; wrong\n", encoding="utf-8")

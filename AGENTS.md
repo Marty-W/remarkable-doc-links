@@ -40,7 +40,7 @@ mise exec shellcheck@0.11.0 -- shellcheck tests/*.sh && tests/doc-links-test.sh 
 
 ## Agent docs
 
-- [Issue tracker](docs/agents/issue-tracker.md): Linear team `VIB`, project `remarkable`, through `vib`; publishing level **commit and stop**.
+- [Issue tracker](docs/agents/issue-tracker.md): `vib` (`~/code/core/tickets`), team `VIB`, project `remarkable`; publishing level **commit and stop**.
 - [Triage labels](docs/agents/triage-labels.md): intake and issue labels.
 - [Review](docs/agents/review.md): checks, verify skill (`.agents/skills/verify-doc-links/`), principles, risky paths, and test conventions.
 - [Live QA](docs/doc-links-qa.md): hands-on verification steps on the Paper Pro.
